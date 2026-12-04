@@ -15,5 +15,7 @@ let package = Package(
         // Command-line front end: argument parsing + live terminal UI.
         .executableTarget(name: "isync", dependencies: ["ISyncCore"], path: "Sources/isync"),
         .testTarget(name: "ISyncCoreTests", dependencies: ["ISyncCore"], path: "Tests/ISyncCoreTests"),
+        // Interactive-mode pieces that live in the executable: key decoding, layout, command lines.
+        .testTarget(name: "isyncTests", dependencies: ["isync"], path: "Tests/isyncTests"),
     ]
 )

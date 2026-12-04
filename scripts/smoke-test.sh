@@ -37,6 +37,11 @@ touch "$SRC/.DS_Store" "$SRC/docs/.DS_Store"                        # default-ex
 echo "Unicode 🙂 ünïcödé" > "$SRC/docs/ünïcödé 🙂.txt"
 
 echo
+echo "0) no arguments without a terminal stays a usage error (scripts must never hang in the wizard)"
+"$ISYNC" </dev/null >/dev/null 2>&1; rc=$?
+check "exit 1, no interactive mode"              '[ $rc -eq 1 ]'
+
+echo
 echo "1) initial sync into empty destination"
 out="$(run --report "$WORK/r1.json" "$SRC" "$DST")"; rc=$?
 echo "$out" | tail -3

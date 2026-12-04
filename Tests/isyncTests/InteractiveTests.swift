@@ -1,0 +1,95 @@
+import XCTest
+@testable import isync
+
+final class KeyDecoderTests: XCTestCase {
+    func keys(_ s: String) -> [Key] { KeyDecoder.decode(Array(s.utf8)) }
+
+    func testArrowsInBothEncodings() {
+        XCTAssertEqual(keys("\u{1B}[A\u{1B}[B\u{1B}[C\u{1B}[D"), [.up, .down, .right, .left])
+        XCTAssertEqual(keys("\u{1B}OA\u{1B}OB"), [.up, .down], "application cursor mode")
+    }
+
+    func testPagingAndHomeEnd() {
+        XCTAssertEqual(keys("\u{1B}[5~\u{1B}[6~\u{1B}[H\u{1B}[F\u{1B}[1~\u{1B}[4~"), [.pageUp, .pageDown, .home, .end, .home, .end])
+    }
+
+    func testBareEscapeAndControlKeys() {
+        XCTAssertEqual(keys("\u{1B}"), [.escape])
+        XCTAssertEqual(keys("\r\n\u{7F}\t \u{03}"), [.enter, .enter, .backspace, .tab, .space, .interrupt])
+    }
+
+    func testTypedTextAndUnicodeArriveAsCharacters() {
+        XCTAssertEqual(keys("aé🙂ش"), [.char("a"), .char("é"), .char("🙂"), .char("ش")])
+    }
+
+    func testUnknownSequenceIsSwallowedNotTyped() {
+        XCTAssertEqual(keys("\u{1B}[1;5Px"), [.char("x")])
+    }
+
+    func testTruncatedSequenceDoesNotCrash() {
+        XCTAssertEqual(keys("\u{1B}["), [.escape])
+    }
+}
+
+final class CommandLineTests: XCTestCase {
+    func testOnlyNonDefaultFlagsAppear() {
+        var o = Options()
+        o.source = "/Users/me/Documents"; o.destination = "/Volumes/Backup/Documents"
+        XCTAssertEqual(o.commandLine(), "isync /Users/me/Documents /Volumes/Backup/Documents")
+        o.delete = true; o.oneFileSystem = true; o.compare = .hash; o.excludes = ["*.tmp"]; o.dryRun = true
+        XCTAssertEqual(o.commandLine(), "isync -n -x --delete --compare hash --exclude '*.tmp' /Users/me/Documents /Volumes/Backup/Documents")
+    }
+
+    func testCommandLineParsesBackToTheSameOptions() throws {
+        var o = Options()
+        o.source = "/Volumes/My Drive/it's here"; o.destination = "/tmp/b"
+        o.delete = true; o.verify = false; o.fsync = false; o.useDefaultExcludes = false; o.excludes = ["a b", "c"]
+        let argv = try XCTUnwrap(shellSplit(o.commandLine())).dropFirst()
+        let back = try XCTUnwrap(Options.parse(Array(argv)))
+        XCTAssertEqual(back.source, o.source)
+        XCTAssertEqual(back.destination, o.destination)
+        XCTAssertEqual(back.excludes, o.excludes)
+        XCTAssertEqual([back.delete, back.verify, back.fsync, back.useDefaultExcludes], [true, false, false, false])
+    }
+
+    /// Minimal POSIX shell word splitting for single-quoted words — what `shellQuote` produces.
+    func shellSplit(_ s: String) -> [String]? {
+        var words: [String] = [], cur = "", inQuote = false, started = false
+        var it = s.makeIterator()
+        while let c = it.next() {
+            if inQuote { if c == "'" { inQuote = false } else { cur.append(c) }; continue }
+            switch c {
+            case "'": inQuote = true; started = true
+            case "\\": if let n = it.next() { cur.append(n); started = true }
+            case " ": if started { words.append(cur); cur = ""; started = false }
+            default: cur.append(c); started = true
+            }
+        }
+        if inQuote { return nil }
+        if started { words.append(cur) }
+        return words
+    }
+}
+
+final class LayoutTests: XCTestCase {
+    func testLinesNeverExceedTheWidth() {
+        var l = Line(" From  ", "2"); l.add(String(repeating: "x", count: 200), "1")
+        let plain = l.render(width: 40, color: false)
+        XCTAssertEqual(plain.count, 40)
+        XCTAssertTrue(plain.hasSuffix("…"))
+    }
+
+    func testListKeepsTheSelectionVisibleWhenScrolling() {
+        var list = ListState()
+        list.set((0..<30).map { Row(title: "row \($0)", target: .folder("/\($0)")) })
+        list.last()
+        let out = list.render(height: 8, width: 30, color: false)
+        XCTAssertEqual(out.count, 8)
+        XCTAssertTrue(out.contains { $0.contains("› row 29") }, "selected row is drawn, not covered by a hint")
+        XCTAssertTrue(out.first!.contains("↑ more"))
+    }
+
+    func testWrap() {
+        XCTAssertEqual(wrap("one two three four five", 12), ["one two", "three four", "five"])
+    }
+}
