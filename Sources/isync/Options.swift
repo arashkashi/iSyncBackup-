@@ -107,7 +107,8 @@ struct Options {
         let column = 26
         var out = head("isync \(Scanner.version)") + " — one-way, verified folder mirroring for macOS\n\n"
 
-        out += head("USAGE") + "\n  isync [options] <source> <destination>\n\n"
+        out += head("USAGE") + "\n  isync [options] <source> <destination>\n"
+        out += "  isync                 " + note("(no arguments, in a terminal: interactive mode)") + "\n\n"
         out += "Makes <destination> an exact mirror of <source>. Only differences are transferred.\n"
         out += "Nothing is deleted from <destination> unless --delete is given.\n\n"
 
@@ -234,7 +235,7 @@ struct Options {
             throw UsageError(description: """
             expected <source> and <destination>
             \(shortUsage)
-            Run `isync --help` for all options and examples.
+            Run `isync --help` for all options and examples, or `isync` alone in a terminal to be guided.
             """)
         }
         o.source = positional[0]

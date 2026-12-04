@@ -6,10 +6,11 @@ from the destination and SHA-256-checked before the tool says SYNCED.** A modern
 `rsync -a` on macOS — preserves Finder tags, extended attributes, resource forks, permissions and
 nanosecond timestamps on APFS — built in Swift with zero dependencies.
 
-![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-44%20unit%20%2B%2072%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-81%20unit%20%2B%2074%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 - [Install](#install)
 - [Quick start](#quick-start)
+- [Interactive mode](#interactive-mode)
 - [Examples](#examples)
 - [Common use cases](#common-use-cases)
 - [Reading the result](#reading-the-result)
@@ -51,6 +52,44 @@ isync --delete ~/Pictures /Volumes/BackupDrive/Pictures
 
 The last line of every run is the verdict. If it does not say **✔ SYNCED**, the backup is not
 complete, and the lines above it say why.
+
+Not sure which options you need? Run **`isync`** with no arguments: it walks you through choosing
+the folders and suggests the settings (see [Interactive mode](#interactive-mode)).
+
+## Interactive mode
+
+Run `isync` with no arguments in a terminal:
+
+1. **What** to back up: a recent backup to repeat, this folder, your home folder, any mounted
+   drive (with its free space), a folder browser (type to filter, `/` to type a path, Tab to
+   complete), or a typed path.
+2. **Where** to put it: the destinations this source went to before, and a folder named after the
+   source on each other drive. Drives on the same disk as the source are not suggested, because
+   they fail together.
+3. **How**: suggested settings, each with the reason for it, and the exact command that will run:
+   * **Backed up before:** the same pair keeps its choices, such as Mirror mode, `-x` and
+     excludes. Speed shortcuts like `--no-verify` are never carried over.
+   * **Last run did not finish:** you are told so, and running again finishes it.
+   * **No recent audit:** if there was never a full SHA-256 audit, or the last one was more than
+     30 days ago, a reminder appears.
+   * **Empty or new destination:** this is a first, full copy. On an external drive, the
+     two-pass recipe (fast copy, then SHA-256 audit) is offered.
+   * **Destination that looks like an earlier backup:** a dry run first is preselected.
+   * **Destination holding other things:** you get a warning and a safer subfolder.
+   * **Deleting:** it is never preselected for a destination isync has not seen before.
+
+   Change anything with ←/→ or Space; `r` resets to the suggestions. Start runs it, or starts
+   with a dry run and then asks before changing anything.
+
+The run itself is exactly the command-line run. It does the same checks, shows the same progress
+and gives the same verdict, and the command is printed so you can repeat it by hand or from cron.
+Without a terminal (scripts, cron), `isync` with no arguments is still a usage error (exit 1).
+
+Suggestions come from a small run history at `~/Library/Application Support/isync/history.json`.
+It holds the settings and outcome of the last 200 runs, and nothing about the files.
+It is **never** used to skip scanning: every run still compares both sides in full.
+The only other place it is used is to estimate how far a scan has got.
+Set `ISYNC_HISTORY=off` to turn it off, or point it at another file.
 
 ## Examples
 
@@ -221,6 +260,7 @@ errors the moment they happen.
 
 ```
 isync [options] <source> <destination>
+isync                 (no arguments, in a terminal: interactive mode)
 
   -n, --dry-run             Show what would happen; change nothing (hashes are still computed).
       --delete              Remove items from destination that no longer exist in source.
@@ -421,20 +461,23 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 
 ## Testing
 
-* `swift test` — 44 unit tests: the scanner (the bulk and portable read paths, and serial vs
+* `swift test` — 81 unit tests: the scanner (the bulk and portable read paths, and serial vs
   parallel at 2/4/8/16 workers, must produce byte-identical trees — this is what lets the scan be
   made faster without changing a single copy decision), the planner (case folding, mtime windows, type conflicts,
   delete ordering, flag masking, ignore rules), the two-pass copy (verification failure removes
   the copy, scanned mtime is stamped even if the source changed, cancellation leaves no temp files)
   and the executor on real temporary trees (deletion question asked only after copying, decline
-  keeps items, approval deletes children first).
+  keeps items, approval deletes children first). Also tested: the run history (capped, damaged
+  file tolerated), every suggestion rule of the interactive mode, and in the `isyncTests` target
+  its key decoding, layout and generated command lines, which parse back to the same options.
 * `swift test --filter ScanPerformanceTests` — prints the scan speedup over the original
   implementation and fails if it ever regresses below 1.5x.
-* `scripts/smoke-test.sh` — 72 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
+* `scripts/smoke-test.sh` — 74 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
   symlinks (relative, dangling, retargeted), unicode names, empty files/dirs, FIFOs, immutable
   files, same-size edits, touch-only changes, type changes in both directions, extraneous items with
   and without `--delete`, silent-corruption detection in audit mode, unreadable files, every
-  safety refusal, destination-inside-source with `--delete`, `.isyncignore`.
+  safety refusal, destination-inside-source with `--delete`, `.isyncignore`, the run history
+  entry, and that no arguments without a terminal stays a usage error.
 
 `make test` and `make smoke` run them.
 
@@ -443,7 +486,8 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 * `--trash`: move deleted items into `.isync/trash/<timestamp>/` instead of unlinking.
 * Hard-link preservation (`nlink > 1` is already recorded per entry).
 * Persistent manifest in the destination for bit-rot detection without re-reading the source.
-* A SwiftUI front end over `ISyncCore` (the engine is a separate library target for this reason).
+* A SwiftUI front end over `ISyncCore` (the engine is a separate library target for this reason;
+  the interactive mode's suggestion rules live there too, ready to reuse).
 
 ## License
 
