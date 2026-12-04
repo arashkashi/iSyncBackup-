@@ -6,7 +6,7 @@ from the destination and SHA-256-checked before the tool says SYNCED.** A modern
 `rsync -a` on macOS — preserves Finder tags, extended attributes, resource forks, permissions and
 nanosecond timestamps on APFS — built in Swift with zero dependencies.
 
-![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-94%20unit%20%2B%2074%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-100%20unit%20%2B%2074%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -62,8 +62,9 @@ Run `isync` with no arguments in a terminal:
 
 1. **What** to back up: a recent backup to repeat, this folder, your home folder, any mounted
    drive (with its free space), or a typed path. **Enter** takes the highlighted folder, **→**
-   looks inside it (type to filter, ← to go up), and `/` types a path (Tab completes; a folder
-   dragged from Finder works too).
+   looks inside it (type to filter, ← to go up), and `/` types a path: matching folders are
+   listed as you type, ↑↓ picks one, Tab or → completes it, and a folder dragged from Finder
+   works too.
 2. **Where** to put it: the destinations this source went to before, and a folder named after the
    source on each other drive. Drives on the same disk as the source are not suggested, because
    they fail together.
@@ -462,7 +463,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 
 ## Testing
 
-* `swift test` — 94 unit tests: the scanner (the bulk and portable read paths, and serial vs
+* `swift test` — 100 unit tests: the scanner (the bulk and portable read paths, and serial vs
   parallel at 2/4/8/16 workers, must produce byte-identical trees — this is what lets the scan be
   made faster without changing a single copy decision), the planner (case folding, mtime windows, type conflicts,
   delete ordering, flag masking, ignore rules), the two-pass copy (verification failure removes
@@ -472,7 +473,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
   file tolerated), every suggestion rule of the interactive mode, and in the `isyncTests` target
   its key decoding, layout and generated command lines, which parse back to the same options,
   and whole wizard walks driven by scripted keys (choosing, looking inside, filtering, dragged
-  paths, warnings kept in a small window).
+  paths, the folder list while typing a path, warnings kept in a small window).
 * `swift test --filter ScanPerformanceTests` — prints the scan speedup over the original
   implementation and fails if it ever regresses below 1.5x.
 * `scripts/smoke-test.sh` — 74 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
