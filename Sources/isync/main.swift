@@ -154,6 +154,13 @@ func execute(_ opts: Options) -> Int32 {
     // --- Scan ---------------------------------------------------------------------------------
     stats.setPhase(.scanning)
     let frame = FrameBuilder(term: term, stats: stats, dryRun: opts.dryRun)
+    frame.steps = FrameBuilder.steps(verify: opts.verify && !opts.dryRun, delete: opts.delete && !opts.dryRun)
+    // Item counts from the last run of this pair turn the scan into a percentage. Only a display
+    // estimate: the scan itself is always complete.
+    if let last = HistoryStore.standard.load().latest(source: src, destination: dst), last.scannedSource > 0 {
+        frame.expectedSource = last.scannedSource
+        frame.expectedDestination = isDirectory(dst) ? last.scannedDestination : 0
+    }
     if !opts.quiet { term.startLive { frame.lines() } }
 
     var sourceTree: Tree!
@@ -484,8 +491,45 @@ final class FrameBuilder {
     private var spinnerIndex = 0
     private let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
+    /// Item counts the last run of the same pair found (0: unknown).
+    var expectedSource = 0
+    var expectedDestination = 0
+    var steps: [(name: String, phases: Set<Phase>)] = []
+
     init(term: Terminal, stats: Stats, dryRun: Bool) {
         self.term = term; self.stats = stats; self.dryRun = dryRun
+    }
+
+    static func steps(verify: Bool, delete: Bool) -> [(name: String, phases: Set<Phase>)] {
+        var s: [(String, Set<Phase>)] = [("Scan", [.scanning]), ("Plan", [.planning]),
+                                         ("Copy", [.removingConflicts, .creatingDirectories, .syncingFiles])]
+        if verify { s.append(("Verify", [.verifying])) }
+        if delete { s.append(("Delete", [.confirming, .deleting])) }
+        s.append(("Finish", [.directoryMetadata, .flushing]))
+        return s
+    }
+
+    /// Share of the work done. Big files go first, so bytes finish long before the many small
+    /// files do: the bar follows whichever of bytes and items is further behind, so it never
+    /// shows 100% while thousands of files are still to go.
+    static func fraction(bytes: Int64, of totalBytes: Int64, items: Int, of totalItems: Int) -> Double {
+        let b = totalBytes > 0 ? Double(bytes) / Double(totalBytes) : 1
+        let i = totalItems > 0 ? Double(items) / Double(totalItems) : 1
+        return min(b, i)
+    }
+
+    /// "Scan ✔ › Plan ✔ › Copy › Verify › Finish" with the current step highlighted.
+    private func stepLine(_ phase: Phase) -> String? {
+        guard !steps.isEmpty, let current = steps.firstIndex(where: { $0.phases.contains(phase) }) else { return nil }
+        return "  " + steps.enumerated().map { i, step in
+            i < current ? term.green(step.name + " ✔") : (i == current ? term.bold(term.cyan(step.name)) : term.dim(step.name))
+        }.joined(separator: term.dim(" › "))
+    }
+
+    private func scanCount(_ n: Int, of expected: Int) -> String {
+        guard expected > 0 else { return Format.count(n) + " items" }
+        let pct = min(99, n * 100 / expected)
+        return "\(Format.count(n)) of ~\(Format.count(expected)) items (\(pct)%)"
     }
 
     func lines() -> [String] {
@@ -495,6 +539,7 @@ final class FrameBuilder {
         let spin = term.cyan(spinner[spinnerIndex])
         let elapsed = Date().timeIntervalSince(s.startedAt)
         var out: [String] = []
+        if let line = stepLine(s.phase) { out.append(line) }
 
         switch s.phase {
         case .scanning, .planning:
@@ -503,7 +548,16 @@ final class FrameBuilder {
             out.append("\(spin) \(term.bold(s.phase == .scanning ? "Scanning" : "Planning"))   " + term.dim("elapsed \(Format.duration(elapsed))"))
             let srcState = s.scanningSource == nil ? term.green("done") : term.dim("\(Int(srcScanMeter.rate))/s")
             let dstState = s.scanningDestination == nil ? term.green("done") : term.dim("\(Int(dstScanMeter.rate))/s")
-            out.append("  source \(Format.count(s.scannedSource)) items \(srcState) · destination \(Format.count(s.scannedDestination)) items \(dstState)")
+            if expectedSource > 0 && s.phase == .scanning {
+                // Both sides are read at once; the bar follows the side that is further behind.
+                let fs = Double(s.scannedSource) / Double(expectedSource)
+                let fd = expectedDestination > 0 ? Double(s.scannedDestination) / Double(expectedDestination) : 1
+                let f = min(0.99, min(s.scanningSource == nil ? 1 : fs, s.scanningDestination == nil ? 1 : fd))
+                out.append("  " + term.green(Format.bar(fraction: f, width: max(10, min(50, width - 52))))
+                           + term.dim("  estimated from the last run of this pair"))
+            }
+            out.append("  source \(s.scanningSource == nil ? Format.count(s.scannedSource) + " items" : scanCount(s.scannedSource, of: expectedSource)) \(srcState)"
+                       + " · destination \(s.scanningDestination == nil ? Format.count(s.scannedDestination) + " items" : scanCount(s.scannedDestination, of: expectedDestination)) \(dstState)")
             if let d = s.scanningSource { out.append("  " + term.dim(Format.fit("src: " + (d.isEmpty ? "/" : d), width - 4))) }
             if let d = s.scanningDestination { out.append("  " + term.dim(Format.fit("dst: " + (d.isEmpty ? "/" : d), width - 4))) }
         default:
@@ -517,8 +571,7 @@ final class FrameBuilder {
                 let bRate = verifyMeter.rate, cRate = verifyCountMeter.rate
                 eta = max(bRate > 0 ? Double(s.finalizeBytesTotal - s.finalizeBytesDone) / bRate : 0,
                           cRate > 0 ? Double(s.finalizeTotal - s.finalizeDone) / cRate : 0)
-                fraction = s.finalizeBytesTotal > 0 ? Double(s.finalizeBytesDone) / Double(s.finalizeBytesTotal)
-                                                    : (s.finalizeTotal > 0 ? Double(s.finalizeDone) / Double(s.finalizeTotal) : 1)
+                fraction = FrameBuilder.fraction(bytes: s.finalizeBytesDone, of: s.finalizeBytesTotal, items: s.finalizeDone, of: s.finalizeTotal)
                 volume = "\(Format.bytes(s.finalizeBytesDone)) / \(Format.bytes(s.finalizeBytesTotal))"
             } else {
                 byteMeter.add(s.workBytesDone)
@@ -529,8 +582,7 @@ final class FrameBuilder {
                 let byteETA = byteRate > 0 ? Double(s.workBytesTotal - s.workBytesDone) / byteRate : 0
                 let actionETA = actionRate > 0 ? Double(s.actionsTotal - s.actionsDone) / actionRate : 0
                 eta = max(byteETA, actionETA)
-                fraction = s.workBytesTotal > 0 ? Double(s.workBytesDone) / Double(s.workBytesTotal)
-                                                : (s.actionsTotal > 0 ? Double(s.actionsDone) / Double(s.actionsTotal) : 1)
+                fraction = FrameBuilder.fraction(bytes: s.workBytesDone, of: s.workBytesTotal, items: s.actionsDone, of: s.actionsTotal)
                 volume = "\(Format.bytes(s.workBytesDone)) / \(Format.bytes(s.workBytesTotal))"
             }
             let phaseName: String

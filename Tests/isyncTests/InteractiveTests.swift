@@ -93,3 +93,18 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(wrap("one two three four five", 12), ["one two", "three four", "five"])
     }
 }
+
+final class ProgressTests: XCTestCase {
+    func testBarFollowsTheSlowerOfBytesAndItems() {
+        // The one big file is done, thousands of small ones are not.
+        XCTAssertEqual(FrameBuilder.fraction(bytes: 400, of: 400, items: 27_000, of: 30_000), 0.9, accuracy: 1e-9)
+        XCTAssertEqual(FrameBuilder.fraction(bytes: 100, of: 400, items: 29_000, of: 30_000), 0.25, accuracy: 1e-9)
+        XCTAssertEqual(FrameBuilder.fraction(bytes: 0, of: 0, items: 0, of: 0), 1, "nothing to do is done")
+        XCTAssertEqual(FrameBuilder.fraction(bytes: 0, of: 0, items: 5, of: 10), 0.5, "metadata-only work counts by items")
+    }
+
+    func testStepsMatchTheRun() {
+        XCTAssertEqual(FrameBuilder.steps(verify: true, delete: true).map { $0.name }, ["Scan", "Plan", "Copy", "Verify", "Delete", "Finish"])
+        XCTAssertEqual(FrameBuilder.steps(verify: false, delete: false).map { $0.name }, ["Scan", "Plan", "Copy", "Finish"])
+    }
+}
