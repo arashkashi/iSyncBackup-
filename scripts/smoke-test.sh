@@ -9,6 +9,7 @@ if [ ! -x "$ISYNC" ]; then swift build -c release >/dev/null || exit 1; ISYNC="$
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/isync-test.XXXXXX")"
 SRC="$WORK/src"; DST="$WORK/dst"
+export ISYNC_HISTORY="$WORK/history.json"   # keep test runs out of the user's real history
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ✔ $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  ✖ $1"; }
@@ -58,6 +59,7 @@ check "unicode name copied"                      '[ -f "$DST/docs/ünïcödé �
 check "big file digest matches"                  '[ "$(shasum -a 256 < "$SRC/Photos/bigger.bin")" = "$(shasum -a 256 < "$DST/Photos/bigger.bin")" ]'
 check "no temp files left behind"                '[ -z "$(find "$DST" -name ".isync-tmp-*")" ]'
 check "report says verified == copied"           'python3 -c "import json,sys; r=json.load(open(sys.argv[1])); c=r[\"counts\"]; sys.exit(0 if c[\"verified\"]==c[\"filesCopied\"]>0 and r[\"exitCode\"]==0 else 1)" "$WORK/r1.json"'
+check "run recorded in history"                 'python3 -c "import json,sys; h=json.load(open(sys.argv[1])); sys.exit(0 if len(h)==1 and h[0][\"exitCode\"]==0 and h[0][\"scannedSource\"]>0 else 1)" "$ISYNC_HISTORY"'
 
 echo
 echo "2) second run: nothing to do, nothing re-read"

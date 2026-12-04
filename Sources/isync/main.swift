@@ -387,6 +387,15 @@ func execute(_ opts: Options) -> Int32 {
         term.log(term.green(term.bold("✔ " + verdict)))
     }
 
+    // --- History ------------------------------------------------------------------------------
+    // Settings and outcome only, for the interactive mode's suggestions. Never consulted to skip work.
+    let record = RunRecord(date: Date(), source: src, destination: dst, dryRun: opts.dryRun, delete: opts.delete,
+                           compare: opts.compare, verify: opts.verify, fsync: opts.fsync, oneFileSystem: opts.oneFileSystem,
+                           excludes: opts.excludes, useDefaultExcludes: opts.useDefaultExcludes, exitCode: exitCode,
+                           scannedSource: sourceTree.count, scannedDestination: destTree.count,
+                           bytesCopied: s.bytesCopied, durationSeconds: elapsed)
+    try? HistoryStore.standard.append(record)
+
     // --- Report -------------------------------------------------------------------------------
     if let path = opts.reportPath {
         let report = Report(
