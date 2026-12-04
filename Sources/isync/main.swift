@@ -30,7 +30,7 @@ func fail(_ term: Terminal, _ message: String) -> Int32 {
 
 // MARK: - Main
 
-func run() -> Int32 {
+func main() -> Int32 {
     let argv = Array(CommandLine.arguments.dropFirst())
     let opts: Options
     do {
@@ -40,20 +40,34 @@ func run() -> Int32 {
         FileHandle.standardError.write("error: \(error)\n".data(using: .utf8)!)
         return 1
     }
+    return execute(opts)
+}
 
+/// Ctrl-C / SIGTERM: finish the current chunk, clean up temp files, report what was done.
+/// Installed once per process (static lets are lazy and thread-safe); every run started
+/// afterwards shares the same flag.
+enum Interrupts {
+    private static var sources: [DispatchSourceSignal] = []
+    static let cancellation: Cancellation = {
+        let c = Cancellation()
+        signal(SIGINT, SIG_IGN)
+        signal(SIGTERM, SIG_IGN)
+        for sig in [SIGINT, SIGTERM] {
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .global())
+            source.setEventHandler { c.cancel() }
+            source.resume()
+            sources.append(source)
+        }
+        return c
+    }()
+}
+
+/// One complete run: check paths, scan, plan, copy, verify, report. Both the command line and
+/// the interactive wizard end up here, so they share every safety check and the same progress display.
+func execute(_ opts: Options) -> Int32 {
     let term = Terminal(color: opts.color)
     let stats = Stats()
-    let cancellation = Cancellation()
-
-    // Ctrl-C: finish the current chunk, clean up temp files, report what was done.
-    signal(SIGINT, SIG_IGN)
-    signal(SIGTERM, SIG_IGN)
-    let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-    sigint.setEventHandler { cancellation.cancel() }
-    sigint.resume()
-    let sigterm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-    sigterm.setEventHandler { cancellation.cancel() }
-    sigterm.resume()
+    let cancellation = Interrupts.cancellation
 
     // --- Resolve and sanity-check paths -------------------------------------------------------
     guard let src = Scanner.canonicalPath(opts.source), isDirectory(src) else {
@@ -542,4 +556,4 @@ final class FrameBuilder {
     }
 }
 
-exit(run())
+exit(main())
