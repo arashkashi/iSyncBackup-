@@ -131,7 +131,7 @@ struct ListState {
         if let t = oldTarget, let i = rows.firstIndex(where: { $0.target == t }) { sel = i }
         else { sel = rows.firstIndex(where: { $0.selectable }) ?? 0; top = 0 }
     }
-    var current: Row? { sel < rows.count && rows[sel].selectable ? rows[sel] : nil }
+    var current: Row? { sel >= 0 && sel < rows.count && rows[sel].selectable ? rows[sel] : nil }
 
     mutating func move(_ delta: Int) {
         guard rows.contains(where: { $0.selectable }) else { return }
@@ -205,6 +205,9 @@ final class Wizard {
     /// open folder, so it happens every few seconds (to notice a drive coming or going), not on
     /// every 250 ms redraw.
     private var idle = 0
+    /// Folder listings while a path is typed: each key would otherwise re-read (and stat every
+    /// entry of) the folder being typed into.
+    private var listings: [String: [String]] = [:]
     private(set) var source = ""
     private(set) var destination = ""
     private var message: (text: String, code: String)? = nil
@@ -498,8 +501,12 @@ final class Wizard {
         var hidden = false
         var list = ListState()
         let srcName = Advisor.folderName(source)
-        func build(keep: Bool) {
-            let (names, error) = subdirectories(dir, hidden: hidden)
+        // Typing a filter rebuilds on every key: read the folder once, not once per key.
+        var cache: (key: String, names: [String], error: String?)? = nil
+        func build(keep: Bool, reread: Bool = false) {
+            let key = (hidden ? "." : "") + dir
+            if reread || cache?.key != key { let r = subdirectories(dir, hidden: hidden); cache = (key, r.names, r.error) }
+            let names = cache!.names, error = cache!.error
             var rows: [Row] = []
             if forSource {
                 rows.append(Row(title: "✔ Back up this folder", detail: pretty(dir), target: .use(dir), code: "32"))
@@ -539,7 +546,7 @@ final class Wizard {
             show(header: head, list: &list, footer: [Line(), keyHints([("↑↓", "move"), ("Enter", forSource ? "back up this" : "back up here"),
                                                                        ("→", "look inside"), ("←", "up"), ("Esc", "back"), ("type", "filter"),
                                                                        ("/", "path"), (".", hidden ? "hide hidden" : "show hidden")])])
-            guard let k = try key() else { if rebuildDue() { build(keep: true) }; continue }
+            guard let k = try key() else { if rebuildDue() { build(keep: true, reread: true) }; continue }
             message = nil
             switch k {
             case .up: list.move(-1)
@@ -591,75 +598,120 @@ final class Wizard {
     /// A path as a shell or Finder writes it: a folder dragged into Terminal arrives as
     /// `/Users/me/My\ Folder ` (backslash escapes, trailing space), some apps quote it instead.
     static func unescape(_ s: String) -> String {
-        var t = s.trimmingCharacters(in: .whitespaces)
+        let t = s.trimmingCharacters(in: .whitespaces)
         if t.count >= 2, let q = t.first, q == "'" || q == "\"", t.last == q { return String(t.dropFirst().dropLast()) }
-        guard t.contains("\\") else { return t }
+        return unbackslash(t)
+    }
+
+    /// Removes shell backslash escapes, keeping spaces (a name being typed may end in one).
+    static func unbackslash(_ s: String) -> String {
+        guard s.contains("\\") else { return s }
         var out = ""
         var escaped = false
-        for c in t {
+        for c in s {
             if escaped { out.append(c); escaped = false }
             else if c == "\\" { escaped = true }
             else { out.append(c) }
         }
         if escaped { out.append("\\") }
-        t = out
-        return t
+        return out
     }
 
-    /// Tab completion: extends the text to the longest common prefix of matching folders.
-    private func complete(_ text: String) -> (String, [String]) {
-        let full = text.hasPrefix("~") ? home + text.dropFirst(1) : text
-        let slash = full.lastIndex(of: "/")
-        let dirPart = slash.map { String(full[...$0]) } ?? "./"
-        let prefix = slash.map { String(full[full.index(after: $0)...]) } ?? full
-        let base = dirPart == "/" ? "/" : String(dirPart.dropLast())
-        let matches = subdirectories(base.isEmpty ? "/" : base, hidden: prefix.hasPrefix(".")).names
-            .filter { $0.lowercased().hasPrefix(prefix.lowercased()) }
-        guard !matches.isEmpty else { return (text, []) }
-        var common = matches[0]
-        for m in matches.dropFirst() {
-            while !m.lowercased().hasPrefix(common.lowercased()) { common.removeLast() }
-        }
-        let head = String(text[..<(text.lastIndex(of: "/").map { text.index(after: $0) } ?? text.startIndex)])
-        let completed = head + (matches.count == 1 ? matches[0] + "/" : (common.count > prefix.count ? common : prefix))
-        return (completed, matches.count > 1 ? matches : [])
+    /// Folders that could finish the path being typed. `head` is the text up to and including
+    /// the last "/" (escapes removed), `dir` the folder it names; folders whose name starts with
+    /// what follows come first, then those that only contain it.
+    struct Matches { var head: String; var dir: String; var partial: String; var names: [String]; var starting: Int }
+
+    private func matches(_ text: String) -> Matches {
+        let t = Wizard.unbackslash(text.hasPrefix(" ") ? String(text.drop { $0 == " " }) : text)
+        let slash = t.lastIndex(of: "/")
+        let head = slash.map { String(t[...$0]) } ?? ""
+        let partial = slash.map { String(t[t.index(after: $0)...]) } ?? t
+        var dir = head.isEmpty ? cwd : head
+        if dir == "~/" || dir.hasPrefix("~/") { dir = home + dir.dropFirst(1) }
+        if !dir.hasPrefix("/") { dir = cwd + "/" + dir }
+        if dir.count > 1 && dir.hasSuffix("/") { dir.removeLast() }
+        dir = (dir as NSString).standardizingPath
+        let key = (partial.hasPrefix(".") ? "." : "") + dir
+        let all = listings[key] ?? subdirectories(dir, hidden: partial.hasPrefix(".")).names
+        listings[key] = all
+        let p = partial.lowercased()
+        let starts = all.filter { $0.lowercased().hasPrefix(p) }
+        // One letter matches half the folder; "contains" helps only once the text is specific.
+        let contains = p.count < 2 ? [] : all.filter { !$0.lowercased().hasPrefix(p) && $0.lowercased().contains(p) }
+        return Matches(head: head, dir: dir, partial: partial, names: starts + contains, starting: starts.count)
+    }
+
+    /// Tab without a highlighted folder: extend the text as far as all matches agree.
+    private func complete(_ text: String) -> String {
+        let m = matches(text)
+        let starts = Array(m.names.prefix(m.starting))
+        guard let first = starts.first else { return text }
+        if starts.count == 1 { return m.head + first + "/" }
+        var common = first
+        for n in starts.dropFirst() { while !n.lowercased().hasPrefix(common.lowercased()) { common.removeLast() } }
+        return common.count > m.partial.count ? m.head + common : text
     }
 
     private func typePath(forSource: Bool, initial: String) throws -> String? {
         var text = initial
-        var options: [String] = []
+        listings = [:]
+        var pick: Int? = nil          // highlighted folder in the list; nil: the typed text
         var error: String? = nil
         var list = ListState()
         while true {
+            let m = matches(text)
             var head = title(forSource ? 1 : 2, forSource ? "Type the folder to back up" : "Type where to back it up")
             if !forSource { var l = Line(" Backing up  ", "2"); l.add(pretty(source), "1"); head.insert(l, at: 2) }
             var input = Line(" Path  ", "2"); input.add(text, "1"); input.add("▏", "36")
             head.append(input)
             if let error { head.append(Line(" ▲ " + error, "33")) }
             head.append(Line())
-            list.set(options.map { Row(title: $0 + "/", header: true) })
-            show(header: head, list: &list, footer: [Line(), keyHints([("Tab", "complete"), ("Enter", "use this path"), ("Esc", "back")])])
+            var rows: [Row] = [.header(m.names.isEmpty
+                ? (m.partial.isEmpty ? "No folders in \(pretty(m.dir))" : "No folder in \(pretty(m.dir)) matches “\(m.partial)”")
+                : "Folders in \(pretty(m.dir))")]
+            for (i, n) in m.names.enumerated() {
+                if i == m.starting { rows.append(.header("Also containing “\(m.partial)”")) }
+                rows.append(Row(title: n + "/", target: .folder(join(m.dir, n))))
+            }
+            list.rows = rows
+            if let i = pick { pick = min(i, m.names.count - 1); if pick! < 0 { pick = nil } }
+            list.sel = pick.map { $0 + 1 + ($0 >= m.starting ? 1 : 0) } ?? -1
+            if pick == nil { list.top = 0 }
+            show(header: head, list: &list, footer: [Line(), keyHints([("↑↓", "pick"), ("Tab →", "complete"),
+                                                                       ("Enter", "use this path"), ("Esc", "back")])])
             guard let k = try key() else { continue }
             error = nil
-            switch k {
-            case .escape: return nil
-            case .backspace: if !text.isEmpty { text.removeLast() }; options = []
-            case .char(let c): text.append(c); options = []
-            case .space: text.append(" "); options = []
-            case .tab: (text, options) = complete(text)
-            case .enter:
-                let p = expand(text)
+            func use(_ raw: String) -> String? {
+                let p = expand(raw)
                 var st = stat()
                 if stat(p, &st) == 0 {
-                    guard (st.st_mode & S_IFMT) == S_IFDIR else { error = "\(p) is not a folder"; continue }
+                    guard (st.st_mode & S_IFMT) == S_IFDIR else { error = "\(p) is not a folder"; return nil }
                     return Scanner.canonicalPath(p) ?? p
                 }
-                if forSource { error = "\(p) does not exist"; continue }
+                if forSource { error = "\(p) does not exist"; return nil }
                 let parent = (p as NSString).deletingLastPathComponent
                 guard let cp = Scanner.canonicalPath(parent), stat(cp, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
-                    error = "neither \(p) nor its parent folder exists"; continue
+                    error = "neither \(p) nor its parent folder exists"; return nil
                 }
                 return join(cp, (p as NSString).lastPathComponent)   // created when the run starts
+            }
+            switch k {
+            case .escape:
+                if pick != nil { pick = nil } else { return nil }
+            case .down: if !m.names.isEmpty { pick = min((pick ?? -1) + 1, m.names.count - 1) }
+            case .up: if let i = pick { pick = i == 0 ? nil : i - 1 }
+            case .pageDown: if !m.names.isEmpty { pick = min((pick ?? -1) + 10, m.names.count - 1) }
+            case .pageUp: if let i = pick { pick = i < 10 ? nil : i - 10 }
+            case .tab, .right:
+                if let i = pick { text = m.head + m.names[i] + "/"; pick = nil }
+                else { text = complete(text) }
+            case .backspace: if !text.isEmpty { text.removeLast() }; pick = nil
+            case .char(let c): text.append(c); pick = nil
+            case .space: text.append(" "); pick = nil
+            case .enter:
+                let raw = pick.map { m.head + m.names[$0] } ?? text
+                if let p = use(raw) { return p }
             default: break
             }
         }

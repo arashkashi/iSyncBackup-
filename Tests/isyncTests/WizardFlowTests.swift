@@ -92,6 +92,49 @@ final class WizardFlowTests: XCTestCase {
         XCTAssertTrue(review.contains("▲"), "the warning was dropped:\n" + review)
     }
 
+    func testTypingAPathListsMatchingFoldersAndArrowsPickOne() {
+        let screen = ScriptedScreen(typed(home + "/m") + [.down, .enter], cols: 300)
+        let w = wizard(screen)
+        _ = w.run()
+        XCTAssertEqual(w.source, home + "/My Folder")
+        let typing = screen.frames.first { $0.joined().contains("Path  " + home + "/m") }?.joined(separator: "\n") ?? ""
+        XCTAssertTrue(typing.contains("My Folder/"), "matches are listed while typing:\n" + typing)
+        XCTAssertFalse(typing.contains("Docs/"), "only matching folders are listed")
+    }
+
+    func testTabOnAPickedFolderGoesInsideIt() {
+        let screen = ScriptedScreen(typed(home + "/D") + [.down, .tab, .down, .enter])   // Docs/ → Inner/
+        let w = wizard(screen)
+        _ = w.run()
+        XCTAssertEqual(w.source, docs + "/Inner")
+    }
+
+    func testTabWithoutAPickCompletesAndEnterUsesTheTypedPath() {
+        let w = wizard(ScriptedScreen(typed(home + "/my") + [.tab, .enter]))
+        _ = w.run()
+        XCTAssertEqual(w.source, home + "/My Folder")
+    }
+
+    func testEscapedSpacesStillMatch() {
+        let screen = ScriptedScreen(typed(home + "/My\\ F"))
+        _ = wizard(screen).run()
+        XCTAssertTrue(screen.lastFrame.contains("My Folder/"), screen.lastFrame)
+    }
+
+    func testEscFromAPickReturnsToTheTypedText() {
+        let w = wizard(ScriptedScreen(typed(docs) + [.down, .escape, .enter]))
+        _ = w.run()
+        XCTAssertEqual(w.source, docs, "Esc drops the highlight, Enter then uses what was typed")
+    }
+
+    func testFoldersThatOnlyContainTheTextComeAfterAndCanBePicked() {
+        let screen = ScriptedScreen(typed(home + "/ol") + [.down, .enter], cols: 300)   // "My Folder" contains "ol"
+        let w = wizard(screen)
+        _ = w.run()
+        XCTAssertEqual(w.source, home + "/My Folder")
+        XCTAssertTrue(screen.frames.contains { $0.joined().contains("Also containing “ol”") })
+    }
+
     func testUnescape() {
         XCTAssertEqual(Wizard.unescape("/Users/me/My\\ Folder "), "/Users/me/My Folder")
         XCTAssertEqual(Wizard.unescape("'/Volumes/My Disk'"), "/Volumes/My Disk")
