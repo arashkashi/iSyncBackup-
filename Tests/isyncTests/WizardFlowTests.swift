@@ -1,0 +1,102 @@
+import XCTest
+import ISyncCore
+@testable import isync
+
+/// A terminal that types a script of keys and keeps every frame drawn. When the script runs
+/// out it presses Ctrl-C, so a test can never hang waiting for input.
+final class ScriptedScreen: Screen {
+    var keys: [Key]
+    var frames: [[String]] = []
+    var size: (cols: Int, rows: Int)
+    init(_ keys: [Key], cols: Int = 100, rows: Int = 30) { self.keys = keys; size = (cols, rows) }
+    func readKey(timeoutMs: Int32) -> Key? { keys.isEmpty ? .interrupt : keys.removeFirst() }
+    func draw(_ lines: [String]) { frames.append(lines) }
+    func close() {}
+    var lastFrame: String { frames.last?.joined(separator: "\n") ?? "" }
+}
+
+func typed(_ s: String) -> [Key] { s.map { $0 == " " ? .space : .char($0) } }
+
+final class WizardFlowTests: XCTestCase {
+    var root: String!
+    var home: String { root + "/home" }
+    var docs: String { home + "/Docs" }
+    var backup: String { root + "/backup" }
+
+    override func setUpWithError() throws {
+        let tmp = NSTemporaryDirectory() + "isync-wizard-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+        root = Scanner.canonicalPath(tmp) ?? tmp
+        for d in [docs + "/Inner", home + "/My Folder", backup + "/Movies"] {
+            try FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true)
+        }
+        FileManager.default.createFile(atPath: docs + "/file.txt", contents: Data("x".utf8))
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(atPath: root) }
+
+    /// Starts in `docs`, so the first row of step 1 is "This folder".
+    func wizard(_ screen: ScriptedScreen) -> Wizard {
+        Wizard(screen: screen, history: [], home: home, cwd: docs)
+    }
+
+    func testEnterOnAPlaceChoosesItAndMovesOnToTheDestination() {
+        let screen = ScriptedScreen([.enter])
+        let w = wizard(screen)
+        _ = w.run()
+        XCTAssertEqual(w.source, docs)
+        XCTAssertTrue(screen.lastFrame.contains("Choose where to back it up"), "Enter must lead straight to step 2")
+    }
+
+    func testRightLooksInsideAndEnterChoosesTheHighlightedFolder() {
+        let w = wizard(ScriptedScreen([.right, .down, .down, .enter]))   // ✔ this folder, .., Inner/
+        _ = w.run()
+        XCTAssertEqual(w.source, docs + "/Inner")
+    }
+
+    func testBackspaceWithoutAFilterStaysInTheFolder() {
+        let w = wizard(ScriptedScreen([.right, .backspace, .backspace, .enter]))
+        _ = w.run()
+        XCTAssertEqual(w.source, docs)
+    }
+
+    func testFilterThenEnterChoosesTheMatch() {
+        let w = wizard(ScriptedScreen([.right, .left] + typed("my") + [.enter]))   // up to home, filter "my"
+        _ = w.run()
+        XCTAssertEqual(w.source, home + "/My Folder")
+    }
+
+    func testAPathDraggedFromFinderIsAccepted() {
+        let dragged = home.replacingOccurrences(of: " ", with: "\\ ") + "/My\\ Folder "
+        let w = wizard(ScriptedScreen(typed(dragged) + [.enter]))
+        _ = w.run()
+        XCTAssertEqual(w.source, home + "/My Folder")
+    }
+
+    func testWholeFlowReturnsTheOptionsToRun() {
+        let keys: [Key] = [.enter] + typed(backup + "/Docs") + [.enter, .enter]   // source, typed destination, Start
+        let screen = ScriptedScreen(keys)
+        guard case .run(let choice) = wizard(screen).run() else { return XCTFail("expected a run:\n" + screen.lastFrame) }
+        XCTAssertEqual(choice.options.source, docs)
+        XCTAssertEqual(choice.options.destination, backup + "/Docs")
+        XCTAssertFalse(choice.options.delete)
+        XCTAssertEqual(choice.start, .now, "a new, empty destination needs no dry run first")
+    }
+
+    func testWarningsStayVisibleInASmallWindow() {
+        // `backup` holds Movies, which is not in the source: the review warns about it.
+        let screen = ScriptedScreen([.enter] + typed(backup) + [.enter], cols: 60, rows: 11)
+        let w = wizard(screen)
+        _ = w.run()
+        XCTAssertEqual(w.destination, backup)
+        let review = screen.frames.last { $0.joined().contains("Check the settings") }?.joined(separator: "\n") ?? ""
+        XCTAssertTrue(review.contains("▲"), "the warning was dropped:\n" + review)
+    }
+
+    func testUnescape() {
+        XCTAssertEqual(Wizard.unescape("/Users/me/My\\ Folder "), "/Users/me/My Folder")
+        XCTAssertEqual(Wizard.unescape("'/Volumes/My Disk'"), "/Volumes/My Disk")
+        XCTAssertEqual(Wizard.unescape("\"/a b\""), "/a b")
+        XCTAssertEqual(Wizard.unescape("/a\\(1\\)"), "/a(1)")
+        XCTAssertEqual(Wizard.unescape("  ~/Docs  "), "~/Docs")
+    }
+}
