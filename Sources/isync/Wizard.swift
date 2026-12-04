@@ -40,14 +40,43 @@ struct Line {
             let room = width - used
             if room <= 0 { break }
             var t = p.text
-            if t.count > room { t = room > 1 ? String(t.prefix(room - 1)) + "…" : "…" }
-            used += t.count
+            if columns(t) > room { t = clip(t, room - 1) + "…" }
+            used += columns(t)
             // A highlighted row is drawn in reverse video as a whole; per-part colours would cut it up.
             out += color && !inverse && p.code != nil ? "\u{1B}[\(p.code!)m\(t)\u{1B}[0m" : t
         }
         if inverse && color { return "\u{1B}[1;7m" + out + String(repeating: " ", count: max(0, width - used)) + "\u{1B}[0m" }
         return out
     }
+}
+
+/// Terminal columns a character takes: 2 for emoji and East Asian wide characters, else 1.
+/// (Combining marks are already part of their Character.)
+func columns(_ c: Character) -> Int {
+    guard let v = c.unicodeScalars.first else { return 0 }
+    if v.value < 0x1100 { return 1 }
+    if c.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation }) || c.unicodeScalars.contains(where: { $0.value == 0xFE0F }) { return 2 }
+    switch v.value {
+    case 0x1100...0x115F, 0x2E80...0x303E, 0x3041...0x33FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xA000...0xA4CF,
+         0xAC00...0xD7A3, 0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF00...0xFF60, 0xFFE0...0xFFE6, 0x20000...0x3FFFD:
+        return 2
+    default:
+        return 1
+    }
+}
+
+func columns(_ s: String) -> Int { s.reduce(0) { $0 + columns($1) } }
+
+/// The longest prefix of `s` that fits in `width` columns.
+func clip(_ s: String, _ width: Int) -> String {
+    var out = ""
+    var used = 0
+    for c in s {
+        let w = columns(c)
+        if used + w > width { break }
+        out.append(c); used += w
+    }
+    return out
 }
 
 /// Word-wrap plain text to `width` columns.

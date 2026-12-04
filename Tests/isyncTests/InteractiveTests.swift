@@ -108,3 +108,20 @@ final class ProgressTests: XCTestCase {
         XCTAssertEqual(FrameBuilder.steps(verify: false, delete: false).map { $0.name }, ["Scan", "Plan", "Copy", "Finish"])
     }
 }
+
+final class WidthTests: XCTestCase {
+    func testWideCharactersCountTwoColumns() {
+        XCTAssertEqual(columns("abc"), 3)
+        XCTAssertEqual(columns("فارسی"), 5, "Arabic-script letters are one column each")
+        XCTAssertEqual(columns("🙂"), 2)
+        XCTAssertEqual(columns("日本"), 4)
+        XCTAssertEqual(columns("é"), 1)
+    }
+
+    func testClippingNeverOverflowsWithWideCharacters() {
+        var l = Line(String(repeating: "🙂", count: 50))
+        XCTAssertLessThanOrEqual(columns(l.render(width: 21, color: false)), 21)
+        l = Line("پوشه 📁 " + String(repeating: "日", count: 30))
+        XCTAssertLessThanOrEqual(columns(l.render(width: 30, color: false)), 30)
+    }
+}
