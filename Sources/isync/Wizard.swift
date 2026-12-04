@@ -186,19 +186,51 @@ struct ListState {
 
 // MARK: - Wizard
 
+/// What the wizard needs from a terminal. RawTerminal in real use; a scripted one in tests.
+protocol Screen: AnyObject {
+    var size: (cols: Int, rows: Int) { get }
+    func readKey(timeoutMs: Int32) -> Key?
+    func draw(_ lines: [String])
+    func close()
+}
+extension RawTerminal: Screen {}
+
 final class Wizard {
-    private let term: RawTerminal
+    private let term: Screen
     private let color: Bool
     private let history: [RunRecord]
-    private let home = NSHomeDirectory()
-    private var source = ""
-    private var destination = ""
+    private let home: String
+    private let cwd: String
+    /// Timeouts since the lists were last rebuilt. Rebuilding probes every drive and re-reads the
+    /// open folder, so it happens every few seconds (to notice a drive coming or going), not on
+    /// every 250 ms redraw.
+    private var idle = 0
+    private(set) var source = ""
+    private(set) var destination = ""
     private var message: (text: String, code: String)? = nil
 
     init() {
         color = ProcessInfo.processInfo.environment["NO_COLOR"] == nil
         history = HistoryStore.standard.load()
+        home = NSHomeDirectory()
+        cwd = FileManager.default.currentDirectoryPath
         term = RawTerminal()
+    }
+
+    init(screen: Screen, history: [RunRecord], home: String, cwd: String) {
+        color = false
+        self.history = history
+        self.home = home
+        self.cwd = cwd
+        term = screen
+    }
+
+    /// On a timeout: true every ~3 s, when the caller should rebuild its rows.
+    private func rebuildDue() -> Bool {
+        idle += 1
+        if idle < 12 { return false }
+        idle = 0
+        return true
     }
 
     func run() -> WizardOutcome {
@@ -276,7 +308,8 @@ final class Wizard {
 
     /// Next key; nil on a timeout (the caller redraws, which picks up a resized window).
     private func key() throws -> Key? {
-        guard let k = term.readKey() else { return nil }
+        guard let k = term.readKey(timeoutMs: 250) else { return nil }
+        idle = 0
         if k == .interrupt { throw Cancelled(interrupted: true) }
         return k
     }
@@ -306,7 +339,6 @@ final class Wizard {
 
     private func placeRows() -> [Row] {
         var rows: [Row] = []
-        let cwd = FileManager.default.currentDirectoryPath
         if cwd != home && cwd != "/" { rows.append(Row(title: "This folder", detail: pretty(cwd), target: .browse(cwd))) }
         rows.append(Row(title: "Home", detail: "~", target: .browse(home)))
         for v in volumes() { rows.append(Row(title: v.name, detail: "\(v.path) · \(space(v.probe))", target: .browse(v.path))) }
@@ -342,8 +374,8 @@ final class Wizard {
         build()
         while true {
             show(header: title(1, "Choose what to back up"), list: &list,
-                 footer: [Line(), keyHints([("↑↓", "move"), ("Enter", "choose"), ("q", "quit")])])
-            guard let k = try key() else { build(); continue }
+                 footer: [Line(), keyHints([("↑↓", "move"), ("Enter", "back up this"), ("→", "look inside"), ("/", "type a path"), ("q", "quit")])])
+            guard let k = try key() else { if rebuildDue() { build() }; continue }
             message = nil
             switch k {
             case .up: list.move(-1)
@@ -353,6 +385,9 @@ final class Wizard {
             case .home: list.first()
             case .end: list.last()
             case .char("q"), .escape: return nil
+            case .char(let c) where c == "/" || c == "~":
+                if let chosen = try typePath(forSource: true, initial: String(c)) { source = chosen; return false }
+                build()
             case .enter, .right:
                 switch list.current?.target {
                 case .pair(let s, let d)?:
@@ -361,6 +396,8 @@ final class Wizard {
                     }
                     source = s; destination = d; return true
                 case .browse(let p)?:
+                    // Enter takes the place itself; → looks inside it to pick a folder there.
+                    if k == .enter { source = Scanner.canonicalPath(p) ?? p; return false }
                     if let chosen = try browse(p, forSource: true) { source = chosen; return false }
                 case .typePath?:
                     if let chosen = try typePath(forSource: true, initial: "") { source = chosen; return false }
@@ -404,8 +441,8 @@ final class Wizard {
             var from = Line(" Backing up  ", "2"); from.add(pretty(source), "1")
             head.insert(from, at: 2)
             show(header: head, list: &list,
-                 footer: [Line(), keyHints([("↑↓", "move"), ("Enter", "choose"), ("Esc", "back"), ("q", "quit")])])
-            guard let k = try key() else { build(); continue }
+                 footer: [Line(), keyHints([("↑↓", "move"), ("Enter", "back up here"), ("→", "look inside"), ("/", "type a path"), ("Esc", "back"), ("q", "quit")])])
+            guard let k = try key() else { if rebuildDue() { build() }; continue }
             message = nil
             switch k {
             case .up: list.move(-1)
@@ -416,11 +453,15 @@ final class Wizard {
             case .end: list.last()
             case .escape, .left: return false
             case .char("q"): throw Cancelled(interrupted: false)
+            case .char(let c) where c == "/" || c == "~":
+                if let chosen = try typePath(forSource: false, initial: String(c)) { destination = chosen; return true }
+                build()
             case .enter, .right:
                 switch list.current?.target {
                 case .use(let p)?:
                     destination = p; return true
                 case .browse(let p)?:
+                    if k == .enter { destination = Scanner.canonicalPath(p) ?? p; return true }
                     if let chosen = try browse(p, forSource: false) { destination = chosen; return true }
                 case .typePath?:
                     if let chosen = try typePath(forSource: false, initial: "") { destination = chosen; return true }
@@ -495,9 +536,10 @@ final class Wizard {
             head.append(here)
             if !filter.isEmpty { var f = Line(" Filter  ", "2"); f.add(filter + "▏", "1;33"); head.append(f) }
             head.append(Line())
-            show(header: head, list: &list, footer: [Line(), keyHints([("↑↓", "move"), ("Enter", "open/choose"), ("←", "up"),
-                                                                       ("type", "filter"), ("/", "path"), (".", hidden ? "hide hidden" : "show hidden"), ("Esc", "back")])])
-            guard let k = try key() else { build(keep: true); continue }
+            show(header: head, list: &list, footer: [Line(), keyHints([("↑↓", "move"), ("Enter", forSource ? "back up this" : "back up here"),
+                                                                       ("→", "look inside"), ("←", "up"), ("Esc", "back"), ("type", "filter"),
+                                                                       ("/", "path"), (".", hidden ? "hide hidden" : "show hidden")])])
+            guard let k = try key() else { if rebuildDue() { build(keep: true) }; continue }
             message = nil
             switch k {
             case .up: list.move(-1)
@@ -512,8 +554,8 @@ final class Wizard {
             case .left:
                 if dir != "/" { go((dir as NSString).deletingLastPathComponent) }
             case .backspace:
+                // Only edits the filter: one Backspace too many must not leave the folder.
                 if !filter.isEmpty { filter.removeLast(); build(keep: false) }
-                else if dir != "/" { go((dir as NSString).deletingLastPathComponent) }
             case .right:
                 if case .folder(let p)? = list.current?.target { go(p) }
                 else if case .parent? = list.current?.target { go((dir as NSString).deletingLastPathComponent) }
@@ -521,7 +563,7 @@ final class Wizard {
                 switch list.current?.target {
                 case .use(let p)?: return p
                 case .parent?: go((dir as NSString).deletingLastPathComponent)
-                case .folder(let p)?: go(p)
+                case .folder(let p)?: return p
                 default: break
                 }
             case .char(let c) where filter.isEmpty && (c == "/" || c == "~"):
@@ -540,10 +582,28 @@ final class Wizard {
     // MARK: typed path
 
     private func expand(_ s: String) -> String {
-        var p = s.trimmingCharacters(in: .whitespaces)
+        var p = Wizard.unescape(s)
         if p == "~" { p = home } else if p.hasPrefix("~/") { p = home + p.dropFirst(1) }
-        if !p.hasPrefix("/") { p = FileManager.default.currentDirectoryPath + "/" + p }
+        if !p.hasPrefix("/") { p = cwd + "/" + p }
         return (p as NSString).standardizingPath
+    }
+
+    /// A path as a shell or Finder writes it: a folder dragged into Terminal arrives as
+    /// `/Users/me/My\ Folder ` (backslash escapes, trailing space), some apps quote it instead.
+    static func unescape(_ s: String) -> String {
+        var t = s.trimmingCharacters(in: .whitespaces)
+        if t.count >= 2, let q = t.first, q == "'" || q == "\"", t.last == q { return String(t.dropFirst().dropLast()) }
+        guard t.contains("\\") else { return t }
+        var out = ""
+        var escaped = false
+        for c in t {
+            if escaped { out.append(c); escaped = false }
+            else if c == "\\" { escaped = true }
+            else { out.append(c) }
+        }
+        if escaped { out.append("\\") }
+        t = out
+        return t
     }
 
     /// Tab completion: extends the text to the longest common prefix of matching folders.
@@ -725,7 +785,7 @@ final class Wizard {
             for n in suggestion.notes {
                 let (mark, code) = n.level == .warning ? ("▲ ", "33") : (n.level == .tip ? ("★ ", "32") : ("ℹ ", "36"))
                 for (i, t) in wrap(n.text, w - 4).enumerated() {
-                    var l = Line(" " + (i == 0 ? mark : "  "), code, drop: n.level == .warning ? 1 : 2)
+                    var l = Line(" " + (i == 0 ? mark : "  "), code, drop: n.level == .warning ? 0 : 2)
                     l.add(t, n.level == .warning ? "33" : nil)
                     head.append(l)
                 }
