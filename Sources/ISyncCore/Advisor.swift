@@ -29,11 +29,11 @@ public struct FolderProbe: Equatable {
         guard stat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
             // Report the volume the folder would be created on.
             let parent = (path as NSString).deletingLastPathComponent
-            var p = FolderProbe(path: path, exists: false)
+            var p = FolderProbe(path: path, exists: false, fsType: "unknown")
             if !parent.isEmpty, parent != path { fillVolume(&p, at: parent) }
             return p
         }
-        var p = FolderProbe(path: path, exists: true)
+        var p = FolderProbe(path: path, exists: true, fsType: "unknown")
         let skip = Set(IgnoreRules.defaultPatterns + [".isync-tmp", ".isyncignore"])
         if let items = try? FileManager.default.contentsOfDirectory(atPath: path) {
             p.names = Set(items.filter { !skip.contains($0) && !$0.hasPrefix(".isync-tmp-") })
@@ -120,7 +120,14 @@ public enum Advisor {
             s.excludes = last.excludes
             s.useDefaultExcludes = last.useDefaultExcludes
             let age = relativeAge(last.date, now: now)
-            if last.synced {
+            if !destination.exists || destination.isEmpty {
+                // Backed up here before, but nothing is there now: an unplugged drive leaves an
+                // empty /Volumes/Name behind, and copying "everything again" would land on the
+                // startup disk. Say so, and do not carry Mirror over.
+                note(.warning, "This pair was backed up \(age), but the destination folder is \(destination.exists ? "empty" : "missing") now. Is the drive connected? Running now copies everything again.")
+                s.delete = false
+                s.dryRunFirst = true
+            } else if last.synced {
                 note(.info, "Backed up before: \(age), SYNCED. The same settings are preselected; only differences will be copied.")
             } else if last.unfinished {
                 note(.warning, "The last run (\(age)) did not finish: \(outcome(last.exitCode)). Run it again to finish — what is already there is not copied twice.")
@@ -163,6 +170,14 @@ public enum Advisor {
             }
         }
 
+        if source.isEmpty {
+            // Mirroring an empty source empties the backup: never preselect it.
+            s.delete = false
+            s.dryRunFirst = true
+        }
+        if !source.disk.isEmpty && source.disk == destination.disk {
+            note(.warning, "The destination is on the same disk as the source\(destination.exists ? "" : " (it would be created there)"). That guards against deleted files, not against the disk failing.")
+        }
         if source.isVolumeRoot && !s.oneFileSystem {
             s.oneFileSystem = true
             note(.info, "The source is a whole volume, so \"stay on this volume\" (-x) is on: other drives mounted inside it are not copied.")

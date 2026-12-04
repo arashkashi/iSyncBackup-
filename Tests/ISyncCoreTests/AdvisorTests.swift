@@ -109,6 +109,32 @@ final class AdvisorTests: XCTestCase {
         XCTAssertTrue(has(never, .tip, "never had a full SHA-256 audit"))
     }
 
+    func testKnownPairWithEmptySourceNeverMirrors() {
+        let empty = FolderProbe(path: "/Users/me/Documents", exists: true, names: [])
+        let s = Advisor.suggest(source: empty, destination: dst(["a"]), history: [run(1, delete: true)], now: now)
+        XCTAssertFalse(s.delete, "mirroring an empty source would empty the backup")
+        XCTAssertTrue(s.dryRunFirst)
+        XCTAssertTrue(has(s, .warning, "source folder is empty"))
+    }
+
+    func testKnownPairWhoseDestinationIsGoneWarnsInsteadOfReassuring() {
+        for d in [dst([], exists: false), dst([])] {
+            let s = Advisor.suggest(source: src, destination: d, history: [run(1, delete: true)], now: now)
+            XCTAssertFalse(s.delete)
+            XCTAssertTrue(s.dryRunFirst)
+            XCTAssertTrue(has(s, .warning, "Is the drive connected?"))
+            XCTAssertFalse(has(s, .info, "only differences"), "must not claim an incremental run")
+        }
+    }
+
+    func testSameDiskDestinationIsFlagged() {
+        var a = src; a.disk = "disk3"
+        var b = dst([], exists: false); b.disk = "disk3"
+        XCTAssertTrue(has(Advisor.suggest(source: a, destination: b, history: [], now: now), .warning, "same disk as the source (it would be created there)"))
+        b.disk = "disk5"
+        XCTAssertFalse(has(Advisor.suggest(source: a, destination: b, history: [], now: now), .warning, "same disk"))
+    }
+
     // MARK: destination candidates
 
     func testCandidatesListPreviousDestinationsThenOtherVolumes() {
