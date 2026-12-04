@@ -146,6 +146,37 @@ struct Options {
             && !argv.contains("--no-color")
     }
 
+    /// The command that does what these options do, flags that differ from the defaults only —
+    /// shown by the interactive mode so the same run can be repeated by hand or from cron.
+    func commandLine() -> String {
+        let d = Options()
+        var a = ["isync"]
+        if dryRun { a.append("-n") }
+        if oneFileSystem { a.append("-x") }
+        if delete { a.append("--delete") }
+        if force { a.append("--force") }
+        if yes { a.append("--yes") }
+        if compare != d.compare { a += ["--compare", compare.rawValue] }
+        if !verify { a.append("--no-verify") }
+        if !fsync { a.append("--no-fsync") }
+        if !useDefaultExcludes { a.append("--no-default-excludes") }
+        for e in excludes { a += ["--exclude", e] }
+        if scanJobs != d.scanJobs { a += ["--scan-jobs", String(scanJobs)] }
+        if jobs != d.jobs { a += ["-j", String(jobs)] }
+        if let w = mtimeWindow { a += ["--mtime-window", String(w)] }
+        if let r = reportPath { a += ["--report", r] }
+        if verbose { a.append("-v") }
+        if quiet { a.append("-q") }
+        a += [source, destination]
+        return a.map(Options.shellQuote).joined(separator: " ")
+    }
+
+    static func shellQuote(_ s: String) -> String {
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./@%+=:,-")
+        if !s.isEmpty && s.unicodeScalars.allSatisfy({ safe.contains($0) }) { return s }
+        return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     struct UsageError: Error, CustomStringConvertible {
         let description: String
     }

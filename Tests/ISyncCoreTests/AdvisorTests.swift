@@ -151,5 +151,13 @@ final class AdvisorTests: XCTestCase {
         XCTAssertFalse(missing.exists)
         XCTAssertGreaterThan(missing.freeBytes, 0, "free space of the volume it would be created on")
         XCTAssertTrue(FolderProbe.probe("/").isVolumeRoot)
+        XCTAssertTrue(FolderProbe.probe("/").disk.hasPrefix("disk"))
+    }
+
+    func testWholeDisk() {
+        XCTAssertEqual(FolderProbe.wholeDisk("/dev/disk3s5"), "disk3")
+        XCTAssertEqual(FolderProbe.wholeDisk("/dev/disk12s1s1"), "disk12")
+        XCTAssertEqual(FolderProbe.wholeDisk("/dev/disk4"), "disk4")
+        XCTAssertEqual(FolderProbe.wholeDisk("//me@nas/share"), "//me@nas/share")
     }
 }

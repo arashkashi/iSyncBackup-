@@ -32,6 +32,11 @@ func fail(_ term: Terminal, _ message: String) -> Int32 {
 
 func main() -> Int32 {
     let argv = Array(CommandLine.arguments.dropFirst())
+    // No arguments at a terminal: the interactive mode. Without a terminal (scripts, cron) the
+    // old behaviour stays — a usage error, exit 1.
+    if argv.isEmpty && isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1 {
+        return interactive()
+    }
     let opts: Options
     do {
         guard let parsed = try Options.parse(argv) else { return 0 }
@@ -562,6 +567,66 @@ final class FrameBuilder {
             }
         }
         return out
+    }
+}
+
+/// Runs what the wizard chose: the plain run, a dry run followed by a question, or the two-pass
+/// first copy. Each run prints the command it corresponds to, so it can be repeated by hand.
+func interactive() -> Int32 {
+    let choice: WizardChoice
+    switch Wizard().run() {
+    case .run(let c): choice = c
+    case .quit:
+        FileHandle.standardError.write("Nothing was changed.\n".data(using: .utf8)!)
+        return 0
+    case .interrupted:
+        FileHandle.standardError.write("Cancelled — nothing was changed.\n".data(using: .utf8)!)
+        return 130
+    }
+    let opts = choice.options
+    let term = Terminal(color: opts.color)
+    func announce(_ o: Options, _ what: String) {
+        term.log(term.bold("▶ " + what) + "   " + term.cyan(o.commandLine()))
+        term.log("")
+    }
+
+    switch choice.start {
+    case .now:
+        announce(opts, "Running")
+        return execute(opts)
+
+    case .dryRunFirst:
+        var dry = opts
+        dry.dryRun = true
+        announce(dry, "Dry run — nothing will be changed")
+        let rc = execute(dry)
+        guard rc == 0 else { return rc }
+        term.log("")
+        FileHandle.standardError.write(term.bold("Run it for real now?").data(using: .utf8)! + "  [y] yes   [n] no  (default n): ".data(using: .utf8)!)
+        let answer = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "n"
+        if Interrupts.cancellation.isCancelled { return 130 }
+        guard answer == "y" || answer == "yes" else {
+            term.log(term.dim("Nothing was changed. To run it later:  ") + term.cyan(opts.commandLine()))
+            return 0
+        }
+        term.log("")
+        announce(opts, "Running")
+        return execute(opts)
+
+    case .twoPass:
+        var fast = opts
+        fast.fsync = false; fast.verify = false; fast.compare = .quick
+        announce(fast, "Pass 1 of 2 — fast copy (no per-file flush or read-back)")
+        let rc = execute(fast)
+        guard rc == 0 || rc == 3 else {
+            term.log(term.yellow("Pass 1 did not finish, so pass 2 was not started. Run again to continue."))
+            return rc
+        }
+        term.log("")
+        var audit = opts
+        audit.compare = .hash; audit.verify = true; audit.fsync = true
+        announce(audit, "Pass 2 of 2 — full SHA-256 audit of every file")
+        return execute(audit)
     }
 }
 

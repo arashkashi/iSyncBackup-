@@ -12,6 +12,9 @@ public struct FolderProbe: Equatable {
     public var isVolumeRoot: Bool
     public var freeBytes: Int64
     public var totalBytes: Int64
+    /// Whole disk (or APFS container) the folder is stored on, e.g. "disk3" for /dev/disk3s5.
+    /// Two volumes with the same disk fail together, so one is no backup of the other.
+    public var disk: String = ""
 
     public init(path: String, exists: Bool, names: Set<String> = [], fsType: String = "apfs",
                 isVolumeRoot: Bool = false, freeBytes: Int64 = 0, totalBytes: Int64 = 0) {
@@ -48,6 +51,18 @@ public struct FolderProbe: Equatable {
         p.fsType = Scanner.fsTypeName(path)
         p.freeBytes = Int64(fs.f_bavail) * Int64(fs.f_bsize)
         p.totalBytes = Int64(fs.f_blocks) * Int64(fs.f_bsize)
+        let from = withUnsafePointer(to: &fs.f_mntfromname) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MNAMELEN)) { String(cString: $0) }
+        }
+        p.disk = wholeDisk(from)
+    }
+
+    /// "/dev/disk3s5" → "disk3"; network and other non-disk sources are returned as they are.
+    public static func wholeDisk(_ mountedFrom: String) -> String {
+        var name = mountedFrom.hasPrefix("/dev/") ? String(mountedFrom.dropFirst(5)) : mountedFrom
+        guard name.hasPrefix("disk") else { return name }
+        if let s = name.dropFirst(4).firstIndex(of: "s") { name = String(name[..<s]) }
+        return name
     }
 }
 
