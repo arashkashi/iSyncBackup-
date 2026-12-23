@@ -6,7 +6,7 @@ from the destination and SHA-256-checked before the tool says SYNCED.** A modern
 `rsync -a` on macOS — preserves Finder tags, extended attributes, resource forks, permissions and
 nanosecond timestamps on APFS — built in Swift with zero dependencies.
 
-![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-100%20unit%20%2B%2074%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-114%20unit%20%2B%2082%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -80,6 +80,8 @@ Run `isync` with no arguments in a terminal:
    * **Destination holding other things:** you get a warning and a safer subfolder.
    * **Deleting:** it is never preselected for a destination isync has not seen before.
 
+   From and To stay on screen in every step and during the whole run.
+
    Change anything with ←/→ or Space; `r` resets to the suggestions. Start runs it, or starts
    with a dry run and then asks before changing anything.
 
@@ -90,7 +92,9 @@ Without a terminal (scripts, cron), `isync` with no arguments is still a usage e
 Suggestions come from a small run history at `~/Library/Application Support/isync/history.json`.
 It holds the settings and outcome of the last 200 runs, and nothing about the files.
 It is **never** used to skip scanning: every run still compares both sides in full.
-The only other place it is used is to estimate how far a scan has got.
+It is also used to estimate how far a scan has got, and by the
+[direction check](#source-and-destination-swapped) to recognise a pair that last ran the other way
+and to avoid false alarms about files from before the last sync.
 Set `ISYNC_HISTORY=off` to turn it off, or point it at another file.
 
 ## Examples
@@ -165,6 +169,28 @@ isync --delete ~/Documents /Volumes/BackupDrive/Documents
 You can walk away during the copy. `n` (or just Enter) keeps the items and the run still completes.
 `--yes` answers yes without asking (for scripts). It refuses to delete more than 25 % of the
 destination unless you add `--force`.
+
+### Source and destination swapped?
+
+Every run compares the two folders after scanning and before changing anything, and prints the
+result:
+
+```
+Direction ✔ the source is the newer side (12 files newer there, none in the destination)
+```
+
+If the *destination* looks like the live side, isync shows examples with both dates and asks before
+copying (default: no). Without a terminal it refuses with exit 1. `--yes` and `--force` do not skip
+this. To restore a backup on purpose, answer `y` or pass `--allow-older-source`.
+
+If both sides have newer files but the source has more of them, isync warns, lists examples and
+continues.
+
+It judges by modification times, which copies preserve: files that are newer in the destination, and
+files that exist only there and are newer than anything in the source. The number of files is shown
+but not judged, because a backup made without `--delete` normally holds *more* files than its source.
+It cannot tell the direction when neither side has newer files, for example when files were only
+deleted since the backup, unless the run history shows the pair last ran the other way.
 
 ### Dry run: see what would change, change nothing
 
@@ -252,7 +278,7 @@ code at all.
 | `● DRY RUN — N action(s) would be performed` | Nothing was touched. | 0 |
 | `▲ SYNCED WITH WARNINGS — N file(s) changed while being copied` | Something was writing to the source mid-run. Run again. | 3 |
 | `✖ NOT SYNCED — N error(s)` | Everything else was synced; the listed files were not. | 2 |
-| `✖ Refusing: …` | A safety rail stopped it before doing anything (e.g. source drive not mounted). | 1 |
+| `✖ Refusing: …` | A safety rail stopped it before doing anything (e.g. source drive not mounted, or the folders look swapped). | 1 |
 | `✖ INTERRUPTED` | Ctrl-C. Completed files are complete; the next run picks up the rest. | 130 |
 
 While it runs you see the phase, a progress bar, throughput, ETA, the files each worker is on, and
@@ -269,6 +295,8 @@ isync                 (no arguments, in a terminal: interactive mode)
       --force               Skip the safety guard that refuses to delete >25% of the destination.
   -y, --yes                 Delete without asking (the prompt shows the list; "no" keeps the
                             items and syncs the rest; no terminal counts as "no").
+      --allow-older-source  Run although the destination looks newer than the source, e.g. to
+                            restore a backup (otherwise you are asked; no terminal: refused).
       --compare quick|hash  quick (default): size + mtime + permissions, hashing only when
                             in doubt.  hash: SHA-256 every file on both sides (full audit).
       --no-verify           Skip re-reading each copied file to confirm the bytes on disk.
@@ -367,6 +395,8 @@ Names are matched the way the volume matches them: on case-insensitive APFS/HFS+
 
 ## Safety rails
 
+* Looks for swapped folders on every run: if the destination looks like the newer, live side,
+  nothing is copied without a yes or `--allow-older-source` ([details](#source-and-destination-swapped)).
 * Nothing is ever deleted from the destination without `--delete`.
 * `--delete` shows you exactly what would be removed (whole directories collapsed to one line
   with their item count; `l` lists every path) and asks **after** all copying and verification is
@@ -463,7 +493,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 
 ## Testing
 
-* `swift test` — 100 unit tests: the scanner (the bulk and portable read paths, and serial vs
+* `swift test` — 114 unit tests: the scanner (the bulk and portable read paths, and serial vs
   parallel at 2/4/8/16 workers, must produce byte-identical trees — this is what lets the scan be
   made faster without changing a single copy decision), the planner (case folding, mtime windows, type conflicts,
   delete ordering, flag masking, ignore rules), the two-pass copy (verification failure removes
@@ -476,7 +506,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
   paths, the folder list while typing a path, warnings kept in a small window).
 * `swift test --filter ScanPerformanceTests` — prints the scan speedup over the original
   implementation and fails if it ever regresses below 1.5x.
-* `scripts/smoke-test.sh` — 74 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
+* `scripts/smoke-test.sh` — 82 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
   symlinks (relative, dangling, retargeted), unicode names, empty files/dirs, FIFOs, immutable
   files, same-size edits, touch-only changes, type changes in both directions, extraneous items with
   and without `--delete`, silent-corruption detection in audit mode, unreadable files, every
