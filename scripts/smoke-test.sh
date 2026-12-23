@@ -117,7 +117,7 @@ check "exit 0"                                   '[ $rc -eq 0 ]'
 check "extra kept"                               '[ -f "$DST/keep-me.txt" ]'
 check "other work still done"                    '[ -f "$DST/docs/another.txt" ]'
 check "list shown before copying starts"         '[ "$(echo "$out" | grep -n "keep-me.txt" | head -1 | cut -d: -f1)" -lt "$(echo "$out" | grep -n "copy .*another.txt" | head -1 | cut -d: -f1)" ]'
-check "question asked after copying"             '[ "$(echo "$out" | grep -n "copy .*another.txt" | head -1 | cut -d: -f1)" -lt "$(echo "$out" | grep -n "Delete them?" | head -1 | cut -d: -f1)" ]'
+check "question asked after copying"             '[ "$(echo "$out" | grep -n "copy .*another.txt" | head -1 | cut -d: -f1)" -lt "$(echo "$out" | grep -n "Delete them from the destination?" | head -1 | cut -d: -f1)" ]'
 check "verdict mentions extras kept"             'echo "$out" | grep -q "kept at your request"'
 out="$(printf 'l\ny\n' | "$ISYNC" --no-color --delete "$SRC" "$DST" 2>&1)"; rc=$?
 check "'l' lists the path, then 'y' deletes"     '[ $rc -eq 0 ] && echo "$out" | grep -q "^    keep-me.txt" && [ ! -e "$DST/keep-me.txt" ]'
@@ -204,6 +204,31 @@ out="$(run "$SRC" "$DST")"; rc=$?
 check "node_modules excluded"                    '[ ! -e "$DST/node_modules" ]'
 check "*.tmp excluded"                           '[ ! -e "$DST/docs/scratch.tmp" ]'
 check ".isyncignore itself copied"               '[ -f "$DST/.isyncignore" ]'
+
+echo
+echo "11) direction check: an old backup must not overwrite newer live data"
+L="$WORK/live"; B="$WORK/bak"; mkdir -p "$L" "$B"
+for i in 1 2 3; do echo "old $i" > "$L/f$i"; touch -t 202401010000 "$L/f$i"; done
+ISYNC_HISTORY=off run "$L" "$B" >/dev/null
+echo "new work, longer" > "$L/f1"; echo "added" > "$L/f4"
+export SAVED="$ISYNC_HISTORY"; export ISYNC_HISTORY=off               # judge by the files alone
+out="$(run "$B" "$L" </dev/null)"; rc=$?
+check "swapped: refused without a terminal"      '[ $rc -eq 1 ] && echo "$out" | grep -q "SWAPPED" && echo "$out" | grep -q "Refusing"'
+check "swapped: live data untouched"             '[ "$(cat "$L/f1")" = "new work, longer" ] && [ -f "$L/f4" ]'
+out="$(run -q --delete --yes --force "$B" "$L" </dev/null)"; rc=$?
+check "--yes --force -q do not bypass it"        '[ $rc -eq 1 ] && echo "$out" | grep -q "SWAPPED" && [ -f "$L/f4" ]'
+out="$(run --compare hash "$B" "$L" </dev/null)"; rc=$?
+check "audit mode is checked too"                '[ $rc -eq 1 ] && [ "$(cat "$L/f1")" = "new work, longer" ]'
+out="$(run -n "$B" "$L" </dev/null)"; rc=$?
+check "dry run warns and continues"              '[ $rc -eq 0 ] && echo "$out" | grep -q "SWAPPED"'
+for i in $(seq 1 20); do echo x > "$B/gone$i"; touch -t 202301010000 "$B/gone$i"; done
+out="$(run --report "$WORK/r11.json" "$L" "$B" </dev/null)"; rc=$?
+check "right way round: runs, though the backup has more files" '[ $rc -eq 0 ] && echo "$out" | grep -q "Direction ✔ the source is the newer side" && [ -f "$B/f4" ]'
+check "result is in the report"                  'python3 -c "import json,sys; d=json.load(open(sys.argv[1]))[\"direction\"]; sys.exit(0 if d[\"verdict\"]==\"sourceNewer\" else 1)" "$WORK/r11.json"'
+echo "newer still, and longer" > "$L/f2"
+out="$(run --allow-older-source "$B" "$L" </dev/null)"; rc=$?
+check "--allow-older-source restores"            '[ $rc -eq 0 ] && [ "$(cat "$L/f2")" = "old 2" ]'
+export ISYNC_HISTORY="$SAVED"
 
 echo
 echo "=== $PASS passed, $FAIL failed ==="

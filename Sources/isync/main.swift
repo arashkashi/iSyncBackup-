@@ -153,11 +153,14 @@ func execute(_ opts: Options) -> Int32 {
 
     // --- Scan ---------------------------------------------------------------------------------
     stats.setPhase(.scanning)
+    let route = Route(source: src, destination: dst)
     let frame = FrameBuilder(term: term, stats: stats, dryRun: opts.dryRun)
+    frame.route = route
     frame.steps = FrameBuilder.steps(verify: opts.verify && !opts.dryRun, delete: opts.delete && !opts.dryRun)
     // Item counts from the last run of this pair turn the scan into a percentage. Only a display
     // estimate: the scan itself is always complete.
-    if let last = HistoryStore.standard.load().latest(source: src, destination: dst), last.scannedSource > 0 {
+    let history = HistoryStore.standard.load()
+    if let last = history.latest(source: src, destination: dst), last.scannedSource > 0 {
         frame.expectedSource = last.scannedSource
         frame.expectedDestination = isDirectory(dst) ? last.scannedDestination : 0
     }
@@ -236,6 +239,42 @@ func execute(_ opts: Options) -> Int32 {
         term.log("")
     }
 
+    // --- Direction check ----------------------------------------------------------------------
+    // Are the folders the right way round? Judged from both complete scans, before any change.
+    // --yes and --force do not answer this one: they are about deletions.
+    let direction = DirectionCheck.evaluate(source: sourceTree, destination: destTree, window: mtimeWindow,
+                                            limitedMetadata: limited, history: history)
+    if !opts.quiet || direction.verdict == .reversed {
+        for line in direction.report(term) { term.log(line) }
+        term.log("")
+    }
+    if direction.verdict == .reversed && !opts.dryRun {
+        if opts.allowOlderSource {
+            term.log(term.yellow("  Continuing: --allow-older-source was given."))
+        } else if isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1 {
+            for line in route.lines(term, width: term.width) { term.log(line) }
+            FileHandle.standardError.write((term.bold("  Copy in this direction anyway?") + "  [y] yes   [n] no — change nothing  (default n): ").data(using: .utf8)!)
+            let answer = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "n"
+            if cancellation.isCancelled {
+                term.log(term.red("✖ INTERRUPTED — nothing was changed."))
+                return 130
+            }
+            guard answer == "y" || answer == "yes" else {
+                var swapped = opts
+                swapped.source = dst; swapped.destination = src
+                swapped.dryRun = true; swapped.yes = false; swapped.force = false
+                term.log("  Nothing was changed. To see what the other direction would do:")
+                term.log("    " + term.cyan(swapped.commandLine()))
+                return 1
+            }
+        } else {
+            term.log(term.red("✖ Refusing: ") + "the destination looks newer than the source, and there is no terminal to ask. Nothing was changed. "
+                     + "If this direction is intended (e.g. restoring a backup), re-run with --allow-older-source.")
+            return 1
+        }
+        term.log("")
+    }
+
     // --- Deletion safety gate -----------------------------------------------------------------
     if !opts.dryRun && plan.deleteCount > 0 {
         if !opts.force && destTree.count >= 100 && plan.deleteCount * 4 > destTree.count {
@@ -290,10 +329,11 @@ func execute(_ opts: Options) -> Int32 {
             let extra = deletions.count
             let extraBytes = deletions.reduce(0) { $0 + ($1.dst?.size ?? 0) }
             term.log(term.bold("Copying and verification are done. ") + "\(Format.count(extra)) item(s) (\(Format.bytes(extraBytes))) exist only in the destination (listed above).")
+            for line in route.lines(term, width: term.width) { term.log(line) }
             var approved = false
             var decided = false
             while !decided {
-                FileHandle.standardError.write("  Delete them?  [y] yes   [n] no — keep them   [l] list every path  (default n): ".data(using: .utf8)!)
+                FileHandle.standardError.write("  Delete them from the destination?  [y] yes   [n] no — keep them   [l] list every path  (default n): ".data(using: .utf8)!)
                 // End of input (no terminal, e.g. cron without --yes) counts as "no".
                 let answer = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "n"
                 switch answer {
@@ -335,6 +375,7 @@ func execute(_ opts: Options) -> Int32 {
     if listActions { term.log("") }
 
     if !opts.quiet {
+        for line in route.lines(term, width: term.width) { term.log(line) }
         var lines: [String] = []
         lines.append("copied \(Format.count(s.filesCopied)) files (\(Format.bytes(s.bytesCopied)))"
                      + (s.filesUpdated > 0 ? ", \(Format.count(s.filesUpdated)) of them replaced older versions" : ""))
@@ -424,6 +465,7 @@ func execute(_ opts: Options) -> Int32 {
                           symlinks: s.symlinks, directoriesCreated: s.dirsCreated, directoryMetadataSet: s.dirMetaSet,
                           deleted: s.deleted, extraneousLeft: extrasLeft, typeConflicts: plan.typeConflicts,
                           skippedSpecial: plan.skippedSpecial.count, sourceChangedDuringCopy: s.sourceChangedDuringCopy),
+            direction: direction,
             errors: s.errors, warnings: s.warnings, skippedSpecial: plan.skippedSpecial.map { $0.relPath })
         do { try report.write(to: path); if !opts.quiet { term.log(term.dim("report written to \(path)")) } }
         catch { term.log(term.red("error: ") + "cannot write report: \(error)") }
@@ -494,6 +536,8 @@ final class FrameBuilder {
     /// Item counts the last run of the same pair found (0: unknown).
     var expectedSource = 0
     var expectedDestination = 0
+    /// Shown at the top of the block in every phase, so it is always clear what is copied where.
+    var route: Route?
     var steps: [(name: String, phases: Set<Phase>)] = []
 
     init(term: Terminal, stats: Stats, dryRun: Bool) {
@@ -538,7 +582,7 @@ final class FrameBuilder {
         spinnerIndex = (spinnerIndex + 1) % spinner.count
         let spin = term.cyan(spinner[spinnerIndex])
         let elapsed = Date().timeIntervalSince(s.startedAt)
-        var out: [String] = []
+        var out: [String] = route?.lines(term, width: width) ?? []
         if let line = stepLine(s.phase) { out.append(line) }
 
         switch s.phase {
@@ -654,6 +698,7 @@ func interactive() -> Int32 {
         let rc = execute(dry)
         guard rc == 0 else { return rc }
         term.log("")
+        for line in Route(source: opts.source, destination: opts.destination).lines(term, width: term.width) { term.log(line) }
         FileHandle.standardError.write(term.bold("Run it for real now?").data(using: .utf8)! + "  [y] yes   [n] no  (default n): ".data(using: .utf8)!)
         let answer = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "n"
         if Interrupts.cancellation.isCancelled { return 130 }
@@ -677,6 +722,7 @@ func interactive() -> Int32 {
         term.log("")
         var audit = opts
         audit.compare = .hash; audit.verify = true; audit.fsync = true
+        audit.allowOlderSource = true   // pass 1 has already checked the direction, or asked
         announce(audit, "Pass 2 of 2 — full SHA-256 audit of every file")
         return execute(audit)
     }

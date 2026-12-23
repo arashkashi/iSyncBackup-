@@ -70,6 +70,16 @@ final class AdvisorTests: XCTestCase {
 
     // MARK: with history
 
+    func testAPairLastRunTheOtherWayIsFlagged() {
+        let back = RunRecord(date: ago(1), source: "/Volumes/Backup/Documents", destination: "/Users/me/Documents")
+        let s = Advisor.suggest(source: src, destination: dst(["a", "b"]), history: [run(5, delete: true), back], now: now)
+        XCTAssertTrue(has(s, .warning, "OTHER way"))
+        XCTAssertTrue(s.dryRunFirst)
+        XCTAssertFalse(s.delete, "Mirror is never preselected in a doubtful direction")
+        let ok = Advisor.suggest(source: src, destination: dst(["a", "b"]), history: [back, run(0.5)], now: now)
+        XCTAssertFalse(has(ok, .warning, "OTHER way"), "the newest run counts")
+    }
+
     func testKnownPairRepeatsWhatToMirrorButNotSpeedShortcuts() {
         let h = [run(3, delete: true, excludes: ["node_modules"])]
         let s = Advisor.suggest(source: src, destination: dst(["a"]), history: h, now: now)

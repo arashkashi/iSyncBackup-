@@ -82,6 +82,17 @@ final class WizardFlowTests: XCTestCase {
         XCTAssertEqual(choice.start, .now, "a new, empty destination needs no dry run first")
     }
 
+    func testFromAndToAreShownInEveryStepEvenInASmallWindow() {
+        let screen = ScriptedScreen([.right, .left, .escape, .enter, .right, .escape] + typed(backup) + [.enter], cols: 200, rows: 11)
+        _ = wizard(screen).run()
+        for f in screen.frames {
+            XCTAssertEqual(f.filter { $0.hasPrefix(" From  ") }.count, 1, f.joined(separator: "\n"))
+            XCTAssertEqual(f.filter { $0.hasPrefix(" To    ") }.count, 1, f.joined(separator: "\n"))
+        }
+        XCTAssertTrue(screen.lastFrame.contains(" From  ~/Docs"))
+        XCTAssertTrue(screen.lastFrame.contains(" To    " + backup))
+    }
+
     func testWarningsStayVisibleInASmallWindow() {
         // `backup` holds Movies, which is not in the source: the review warns about it.
         let screen = ScriptedScreen([.enter] + typed(backup) + [.enter], cols: 60, rows: 11)

@@ -274,7 +274,19 @@ final class Wizard {
             s.add("\(n) \(name)", n == step ? "1;36" : (n < step ? "32" : "2"))
         }
         s.add("    " + what, "1")
-        return [l, s, Line()]
+        // From and To stay in view in every step (never dropped in a short window).
+        return [l, s] + route(from: step == 1 ? nil : source, to: step == 3 ? destination : nil) + [Line()]
+    }
+
+    /// The two folders; nil while that one is still being chosen.
+    private func route(from: String?, to: String?) -> [Line] {
+        let room = max(16, term.size.cols - 8)
+        func line(_ label: String, _ path: String?, _ open: String) -> Line {
+            var l = Line(label, "2")
+            if let path { l.add(fitColumns(pretty(path), room), "1") } else { l.add(open, "2") }
+            return l
+        }
+        return [line(" From  ", from, "choose below"), line(" To    ", to, from == nil ? "next step" : "choose below")]
     }
 
     private func show(header: [Line], list: inout ListState, footer: [Line]) {
@@ -440,10 +452,7 @@ final class Wizard {
         }
         build()
         while true {
-            var head = title(2, "Choose where to back it up")
-            var from = Line(" Backing up  ", "2"); from.add(pretty(source), "1")
-            head.insert(from, at: 2)
-            show(header: head, list: &list,
+            show(header: title(2, "Choose where to back it up"), list: &list,
                  footer: [Line(), keyHints([("↑↓", "move"), ("Enter", "back up here"), ("→", "look inside"), ("/", "type a path"), ("Esc", "back"), ("q", "quit")])])
             guard let k = try key() else { if rebuildDue() { build() }; continue }
             message = nil
@@ -538,7 +547,6 @@ final class Wizard {
         build(keep: false)
         while true {
             var head = title(forSource ? 1 : 2, forSource ? "Choose what to back up" : "Choose where to back it up")
-            if !forSource { var l = Line(" Backing up  ", "2"); l.add(pretty(source), "1"); head.insert(l, at: 2) }
             var here = Line(" In  ", "2"); here.add(pretty(dir), "1;36")
             head.append(here)
             if !filter.isEmpty { var f = Line(" Filter  ", "2"); f.add(filter + "▏", "1;33"); head.append(f) }
@@ -662,7 +670,6 @@ final class Wizard {
         while true {
             let m = matches(text)
             var head = title(forSource ? 1 : 2, forSource ? "Type the folder to back up" : "Type where to back it up")
-            if !forSource { var l = Line(" Backing up  ", "2"); l.add(pretty(source), "1"); head.insert(l, at: 2) }
             var input = Line(" Path  ", "2"); input.add(text, "1"); input.add("▏", "36")
             head.append(input)
             if let error { head.append(Line(" ▲ " + error, "33")) }
@@ -829,11 +836,11 @@ final class Wizard {
             let (w, _) = term.size
             var head = title(3, "Check the settings and start")
             let room = max(16, w - 40)
-            var l1 = Line(" From  ", "2"); l1.add(Format.fit(pretty(source), room), "1"); l1.add("   " + srcProbe.fsType + (srcProbe.isVolumeRoot ? " · whole volume" : ""), "2")
-            var l2 = Line(" To    ", "2"); l2.add(Format.fit(pretty(destination), room), "1")
+            var l1 = Line(" From  ", "2"); l1.add(fitColumns(pretty(source), room), "1"); l1.add("   " + srcProbe.fsType + (srcProbe.isVolumeRoot ? " · whole volume" : ""), "2")
+            var l2 = Line(" To    ", "2"); l2.add(fitColumns(pretty(destination), room), "1")
             l2.add("   " + (dstProbe.exists ? (dstProbe.isEmpty ? "empty" : "\(dstProbe.names.count) items at top level") : "will be created")
                    + " · " + space(dstProbe), "2")
-            head += [l1, l2, Line()]
+            head.replaceSubrange(2...3, with: [l1, l2])   // the same two lines, with more detail
             for n in suggestion.notes {
                 let (mark, code) = n.level == .warning ? ("▲ ", "33") : (n.level == .tip ? ("★ ", "32") : ("ℹ ", "36"))
                 for (i, t) in wrap(n.text, w - 4).enumerated() {

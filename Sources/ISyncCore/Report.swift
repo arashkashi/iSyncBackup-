@@ -76,16 +76,18 @@ public struct Report: Codable {
     public var exitCode: Int32
     public var settings: Settings
     public var counts: Counts
+    /// Which side held the newer files, judged before anything was changed.
+    public var direction: DirectionCheck
     public var errors: [SyncError]
     public var warnings: [SyncError]
     public var skippedSpecial: [String]
 
     public init(tool: String, version: String, startedAt: Date, finishedAt: Date, durationSeconds: Double, verdict: String,
-                exitCode: Int32, settings: Settings, counts: Counts, errors: [SyncError], warnings: [SyncError],
+                exitCode: Int32, settings: Settings, counts: Counts, direction: DirectionCheck, errors: [SyncError], warnings: [SyncError],
                 skippedSpecial: [String]) {
         self.tool = tool; self.version = version; self.startedAt = startedAt; self.finishedAt = finishedAt
         self.durationSeconds = durationSeconds; self.verdict = verdict; self.exitCode = exitCode
-        self.settings = settings; self.counts = counts; self.errors = errors; self.warnings = warnings
+        self.settings = settings; self.counts = counts; self.direction = direction; self.errors = errors; self.warnings = warnings
         self.skippedSpecial = skippedSpecial
     }
 

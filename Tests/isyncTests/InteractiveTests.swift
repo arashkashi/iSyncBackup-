@@ -1,4 +1,5 @@
 import XCTest
+import ISyncCore
 @testable import isync
 
 final class KeyDecoderTests: XCTestCase {
@@ -101,6 +102,27 @@ final class ProgressTests: XCTestCase {
         XCTAssertEqual(FrameBuilder.fraction(bytes: 100, of: 400, items: 29_000, of: 30_000), 0.25, accuracy: 1e-9)
         XCTAssertEqual(FrameBuilder.fraction(bytes: 0, of: 0, items: 0, of: 0), 1, "nothing to do is done")
         XCTAssertEqual(FrameBuilder.fraction(bytes: 0, of: 0, items: 5, of: 10), 0.5, "metadata-only work counts by items")
+    }
+
+    func testTheLiveViewNamesBothFoldersInEveryPhaseAndFits() {
+        let stats = Stats()
+        let term = Terminal(color: false)
+        let frame = FrameBuilder(term: term, stats: stats, dryRun: false)
+        let long = "/Volumes/" + String(repeating: "写真", count: 80)
+        frame.route = Route(source: "/Users/me/Docs", destination: long)
+        for phase in [Phase.scanning, .planning, .syncingFiles, .verifying, .deleting, .flushing] {
+            stats.setPhase(phase)
+            let l = frame.lines()
+            XCTAssertTrue(l[0].contains("From  /Users/me/Docs"), l[0])
+            XCTAssertTrue(l[1].contains("To    /Volumes/"), l[1])
+            XCTAssertLessThan(columns(l[1]), term.width)
+        }
+    }
+
+    func testAllowOlderSourceIsWrittenAndParsed() throws {
+        var o = Options(); o.source = "a"; o.destination = "b"; o.allowOlderSource = true
+        XCTAssertEqual(o.commandLine(), "isync --allow-older-source a b")
+        XCTAssertEqual(try Options.parse(["--allow-older-source", "a", "b"])?.allowOlderSource, true)
     }
 
     func testStepsMatchTheRun() {

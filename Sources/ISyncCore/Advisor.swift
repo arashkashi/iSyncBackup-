@@ -160,7 +160,7 @@ public enum Advisor {
             let ratio = source.names.isEmpty ? 0 : Double(shared) / Double(source.names.count)
             s.dryRunFirst = true
             if ratio >= backupLikeOverlap {
-                note(.info, "The destination already holds \(shared) of the source's \(source.names.count) top-level items — it looks like an earlier backup, so only differences will be copied. A dry run first is preselected so you can see what changes.")
+                note(.info, "The destination already holds \(shared) of the source's \(source.names.count) top-level items — so one is probably a copy of the other and only differences will be copied. Check From and To: a dry run first is preselected so you can see what changes.")
             } else {
                 let foreign = destination.names.subtracting(source.names).count
                 note(.warning, "The destination already contains \(foreign) item(s) that are not in the source. They are kept unless you choose Mirror, which would delete them.")
@@ -168,6 +168,17 @@ public enum Advisor {
                 let sub = destination.path == "/" ? "/" + name : destination.path + "/" + name
                 if sub != source.path { s.saferDestination = sub }
             }
+        }
+
+        let lastRun = history.last { !$0.dryRun && ($0.source == source.path && $0.destination == destination.path
+                                                    || $0.source == destination.path && $0.destination == source.path) }
+        if let last = lastRun, last.source == destination.path, !destination.isEmpty {
+            note(.warning, "The last run of these two folders (\(relativeAge(last.date, now: now))) went the OTHER way. Are source and destination swapped? Continue only if you want to restore.")
+            s.delete = false
+            s.dryRunFirst = true
+        }
+        if !destination.isEmpty {
+            note(.info, "After scanning, isync compares which side has the newer files and asks before copying an older folder over a newer one.")
         }
 
         if source.isEmpty {

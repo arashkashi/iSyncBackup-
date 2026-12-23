@@ -8,6 +8,8 @@ struct Options {
     var delete = false
     var force = false
     var yes = false
+    /// Run even though the destination looks like the newer, live side.
+    var allowOlderSource = false
     var compare: CompareMode = .quick
     var verify = true
     var fsync = true
@@ -38,6 +40,8 @@ struct Options {
             ("    --force", ["Skip the safety guard that refuses to delete >25% of the destination."]),
             ("-y, --yes", ["Delete without asking (the prompt shows the list; \"no\" keeps the",
                            "items and syncs the rest; no terminal counts as \"no\")."]),
+            ("    --allow-older-source", ["Run although the destination looks newer than the source, e.g. to",
+                                          "restore a backup (otherwise you are asked; no terminal: refused)."]),
             ("    --compare quick|hash", ["quick (default): size + mtime + permissions, hashing only when",
                                           "in doubt.  hash: SHA-256 every file on both sides (full audit)."]),
             ("    --no-verify", ["Skip re-reading each copied file to confirm the bytes on disk."]),
@@ -157,6 +161,7 @@ struct Options {
         if delete { a.append("--delete") }
         if force { a.append("--force") }
         if yes { a.append("--yes") }
+        if allowOlderSource { a.append("--allow-older-source") }
         if compare != d.compare { a += ["--compare", compare.rawValue] }
         if !verify { a.append("--no-verify") }
         if !fsync { a.append("--no-fsync") }
@@ -202,6 +207,7 @@ struct Options {
             case "--delete": o.delete = true
             case "--force": o.force = true
             case "-y", "--yes": o.yes = true
+            case "--allow-older-source": o.allowOlderSource = true
             case "--compare":
                 let v = try value(a)
                 guard let m = CompareMode(rawValue: v) else { throw UsageError(description: "--compare must be quick or hash") }
