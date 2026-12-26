@@ -198,6 +198,11 @@ func execute(_ opts: Options) -> Int32 {
         return 130
     }
 
+    for tree in [sourceTree!, destTree!] where !tree.rootIsPresent {
+        term.stopLive()
+        return fail(term, "\(tree.root) disappeared during the scan — was the drive disconnected? Nothing was changed.")
+    }
+
     // --- Plan ---------------------------------------------------------------------------------
     stats.setPhase(.planning)
     var planOptions = PlanOptions()

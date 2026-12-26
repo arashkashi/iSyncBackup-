@@ -56,6 +56,8 @@ public final class Scanner {
     private let useBulk = ProcessInfo.processInfo.environment["ISYNC_NO_BULK"] == nil
     /// Directories the bulk path could not handle (reported in the JSON report).
     public private(set) var bulkFailures = 0
+    /// Replaceable so tests can make the fast path give up half way through a directory.
+    var bulkList: (Int32, UnsafeMutableRawPointer) -> [RawEntry]? = BulkDirectory.list
     private let counter = ScanProgress()
     /// Entries a worker accumulates before merging into the shared tree. Bounds the extra memory
     /// to roughly jobs x this many entries.
@@ -114,6 +116,7 @@ public final class Scanner {
         var st = stat()
         let rootDev: dev_t = lstat(root, &st) == 0 ? st.st_dev : 0
         let tree = Tree(root: root, foldKeys: foldKeys, fsType: Scanner.fsTypeName(root), rootDev: rootDev)
+        tree.rootIno = st.st_ino
 
         let queue = DirectoryQueue(root: (root, ""))
         let workers = max(1, options.jobs)
@@ -130,7 +133,7 @@ public final class Scanner {
             func flush() {
                 guard !batch.isEmpty else { return }
                 merge.lock()
-                for (key, entry) in batch.entries { tree.entries[key] = entry }
+                for (key, entry) in batch.entries { tree.merge(entry, key: key) }
                 tree.errors.append(contentsOf: batch.errors)
                 tree.excludedCount += batch.excluded
                 self.bulkFailures += batch.bulkFailures
@@ -159,6 +162,11 @@ public final class Scanner {
             DispatchQueue.concurrentPerform(iterations: workers, execute: body)
         }
         if cancelled() { queue.abort() }
+        // Directories that vanish during a scan are normal; the root vanishing means the drive went
+        // away, and everything not read yet would look as if it had been deleted.
+        if !tree.rootIsPresent {
+            tree.errors.append(SyncError(path: root, op: "scan", message: "the folder disappeared during the scan (drive disconnected?)"))
+        }
         progress?(counter.value, "")
         return tree
     }
@@ -180,7 +188,7 @@ public final class Scanner {
         // Fast path: one syscall returns names and metadata for many entries at once, instead of
         // a stat per entry. It yields exactly the same fields, and falls back to readdir +
         // fstatat whenever the filesystem will not supply everything we asked for.
-        if useBulk, let raw = BulkDirectory.list(fd: dfd, buffer: buffer) {
+        if useBulk, let raw = bulkList(dfd, buffer) {
             for r in raw {
                 if cancelled() { return }
                 add(name: r.name, kind: r.kind, size: r.size, mtime: r.mtime, mode: r.mode,
@@ -192,8 +200,19 @@ public final class Scanner {
         }
 
         batch.bulkFailures += 1
-        while let ent = readdir(dir) {
+        // The fast path may have read part of the directory before giving up: start over, or
+        // the entries it consumed would be missing without any error.
+        rewinddir(dir)
+        while true {
             if cancelled() { return }
+            errno = 0
+            guard let ent = readdir(dir) else {
+                // nil is both "end of directory" and "read error"; only errno tells them apart.
+                if errno != 0 {
+                    batch.errors.append(SyncError(path: absPath, op: "readdir", message: errnoMessage()))
+                }
+                break
+            }
             let name = withUnsafePointer(to: &ent.pointee.d_name) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(PATH_MAX)) { String(cString: $0) }
             }

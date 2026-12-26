@@ -91,6 +91,9 @@ public final class Tree {
     public let foldKeys: Bool
     public let fsType: String
     public let rootDev: dev_t
+    /// Inode of the root (0: unknown). With `rootDev`, tells the scanned folder from the empty
+    /// mount point an unplugged drive leaves behind.
+    public internal(set) var rootIno: ino_t = 0
     /// Keyed by `key(relPath)`. Written by Scanner under its merge lock.
     public internal(set) var entries: [String: Entry] = [:]
     public var errors: [SyncError] = []
@@ -120,6 +123,25 @@ public final class Tree {
 
     public func insert(_ entry: Entry) {
         entries[key(entry.relPath)] = entry
+    }
+
+    /// Adds a scanned entry. Two names that count as one here ("Foo" and "foo" from a
+    /// case-sensitive volume) cannot both be kept: that is an error, never a silent overwrite.
+    func merge(_ entry: Entry, key: String) {
+        if let other = entries[key], other.relPath != entry.relPath {
+            let kept = min(other.relPath, entry.relPath), lost = max(other.relPath, entry.relPath)
+            errors.append(SyncError(path: absolutePath(lost), op: "scan",
+                                    message: "its name differs from '\(kept)' only in upper/lower case; a case-insensitive volume can hold only one of them, so this one is not backed up"))
+            if other.relPath == kept { return }
+        }
+        entries[key] = entry
+    }
+
+    /// Whether the scanned root is still the same folder. False when its drive was disconnected.
+    public var rootIsPresent: Bool {
+        guard rootIno != 0 else { return true }
+        var st = stat()
+        return lstat(root, &st) == 0 && st.st_dev == rootDev && st.st_ino == rootIno
     }
 
     public var count: Int { entries.count }

@@ -171,4 +171,48 @@ final class ScannerTests: XCTestCase {
         }
         XCTAssertEqual("\(plan(bulk: true))", "\(plan(bulk: false))")
     }
+
+    // MARK: nothing may be missed silently
+
+    func testFastPathGivingUpHalfWayLosesNoEntries() throws {
+        let big = root + "/many"
+        try FileManager.default.createDirectory(atPath: big, withIntermediateDirectories: true)
+        for i in 0..<3000 { FileManager.default.createFile(atPath: "\(big)/file-with-a-rather-long-name-\(i)", contents: nil) }
+        let scanner = Scanner(options: ScanOptions())
+        scanner.bulkList = { fd, buffer in
+            // Consume one batch, as a real failure in a later batch would have, then give up.
+            var attrs = attrlist()
+            attrs.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+            attrs.commonattr = BulkDirectory.wantCommon
+            _ = getattrlistbulk(fd, &attrs, buffer, BulkDirectory.bufferSize, 0)
+            return nil
+        }
+        let tree = scanner.scan(root: big, foldKeys: true)
+        XCTAssertEqual(tree.count, 3000)
+        XCTAssertTrue(tree.errors.isEmpty)
+    }
+
+    func testNamesThatDifferOnlyInCaseAreAnErrorNotASilentLoss() {
+        func entry(_ p: String) -> Entry {
+            Entry(relPath: p, kind: .file, size: 1, mtime: timespec(), mode: 0o644, flags: 0, dev: 1, ino: 1, nlink: 1, linkTarget: nil)
+        }
+        for order in [["Foo", "foo"], ["foo", "Foo"]] {
+            let t = Tree(root: "/x", foldKeys: true, fsType: "apfs", rootDev: 1)
+            for p in order { t.merge(entry(p), key: t.key(p)) }
+            XCTAssertEqual(t.errors.count, 1)
+            XCTAssertEqual(t["foo"]?.relPath, "Foo", "the same one is kept whatever the order")
+        }
+        let t = Tree(root: "/x", foldKeys: true, fsType: "apfs", rootDev: 1)
+        for _ in 0..<2 { t.merge(entry("same"), key: "same") }
+        XCTAssertTrue(t.errors.isEmpty, "a directory changing while read may return one name twice")
+    }
+
+    func testRootDisappearingDuringTheScanIsAnError() {
+        let moved = root + "-moved"
+        defer { rename(moved, root) }
+        let scanner = Scanner(options: ScanOptions(), progress: { _, dir in if dir.isEmpty { rename(self.root, moved) } })
+        let tree = scanner.scan(root: root, foldKeys: true)
+        XCTAssertFalse(tree.rootIsPresent)
+        XCTAssertTrue(tree.errors.contains { $0.message.contains("disappeared") })
+    }
 }
