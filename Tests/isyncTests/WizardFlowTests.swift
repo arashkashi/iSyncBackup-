@@ -153,4 +153,14 @@ final class WizardFlowTests: XCTestCase {
         XCTAssertEqual(Wizard.unescape("/a\\(1\\)"), "/a(1)")
         XCTAssertEqual(Wizard.unescape("  ~/Docs  "), "~/Docs")
     }
+
+    func testReviewSaysWhatEnterDoesAndSStartsFromAnyRow() {
+        let screen = ScriptedScreen([.enter] + typed(backup + "/Docs") + [.enter, .up, .home, .char("s")])
+        guard case .run(let choice) = wizard(screen).run() else { return XCTFail("s must start:\n" + screen.lastFrame) }
+        XCTAssertEqual(choice.options.destination, backup + "/Docs")
+        XCTAssertFalse(choice.options.delete, "s must not change the setting it was pressed on")
+        let review = screen.frames.filter { $0.joined().contains("Check the settings") }.map { $0.joined(separator: "\n") }
+        XCTAssertTrue(review.first!.contains("Enter start"))
+        XCTAssertTrue(review.last!.contains("Enter change"))
+    }
 }

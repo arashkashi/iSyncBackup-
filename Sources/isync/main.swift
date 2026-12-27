@@ -20,9 +20,6 @@ func relative(_ path: String, to root: String) -> String {
     return String(path.dropFirst(prefix.count))
 }
 
-/// Filesystems that cannot hold POSIX permissions, BSD flags or fine-grained mtimes.
-let limitedFilesystems: Set<String> = ["msdos", "exfat", "ntfs", "smbfs", "cifs", "nfs", "webdav", "fusefs", "lifs"]
-
 func fail(_ term: Terminal, _ message: String) -> Int32 {
     term.log(term.red("error: ") + message)
     return 1
@@ -69,10 +66,14 @@ enum Interrupts {
 
 /// One complete run: check paths, scan, plan, copy, verify, report. Both the command line and
 /// the interactive wizard end up here, so they share every safety check and the same progress display.
-func execute(_ opts: Options) -> Int32 {
+/// `changes`: collects what a dry run would do and shows it by folder, instead of one line per item.
+func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
     let term = Terminal(color: opts.color)
     let stats = Stats()
     let cancellation = Interrupts.cancellation
+    // A Mac left alone goes to sleep in the middle of a long copy.
+    let awake = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "isync is copying")
+    defer { ProcessInfo.processInfo.endActivity(awake) }
 
     // --- Resolve and sanity-check paths -------------------------------------------------------
     guard let src = Scanner.canonicalPath(opts.source), isDirectory(src) else {
@@ -116,7 +117,7 @@ func execute(_ opts: Options) -> Int32 {
 
     let srcFS = Scanner.fsTypeName(src)
     let dstFS = isDirectory(dst) ? Scanner.fsTypeName(dst) : Scanner.fsTypeName((dst as NSString).deletingLastPathComponent)
-    let limited = limitedFilesystems.contains(srcFS) || limitedFilesystems.contains(dstFS)
+    let limited = Advisor.limitedFilesystems.contains(srcFS) || Advisor.limitedFilesystems.contains(dstFS)
     // APFS keeps nanosecond mtimes and copyfile() reproduces them exactly, so APFS→APFS can
     // compare exactly. HFS+ stores whole seconds; FAT/exFAT/network shares are coarser still.
     let defaultWindow: Double = limited ? 2.0 : ((srcFS == "apfs" && dstFS == "apfs") ? 0.0 : 1.0)
@@ -152,10 +153,11 @@ func execute(_ opts: Options) -> Int32 {
     }
 
     // --- Scan ---------------------------------------------------------------------------------
-    stats.setPhase(.scanning)
+    stats.update { $0.phase = .scanning; $0.scanningSource = ""; $0.scanningDestination = "" }
     let route = Route(source: src, destination: dst)
     let frame = FrameBuilder(term: term, stats: stats, dryRun: opts.dryRun)
     frame.route = route
+    frame.cancellation = cancellation
     frame.steps = FrameBuilder.steps(verify: opts.verify && !opts.dryRun, delete: opts.delete && !opts.dryRun)
     // Item counts from the last run of this pair turn the scan into a percentage. Only a display
     // estimate: the scan itself is always complete.
@@ -210,7 +212,15 @@ func execute(_ opts: Options) -> Int32 {
     planOptions.mtimeWindow = mtimeWindow
     planOptions.deleteExtraneous = opts.delete
     planOptions.comparePermissions = !limited
-    var plan = Planner.plan(source: sourceTree, destination: destTree, options: planOptions)
+    // Both only read the trees, so they can run side by side.
+    var direction = DirectionCheck()
+    let judging = DispatchGroup()
+    DispatchQueue.global(qos: .userInitiated).async(group: judging) {
+        direction = DirectionCheck.evaluate(source: sourceTree, destination: destTree, window: mtimeWindow,
+                                            limitedMetadata: limited, history: history)
+    }
+    let plan = Planner.plan(source: sourceTree, destination: destTree, options: planOptions)
+    judging.wait()
     term.stopLive()
 
     for e in sourceTree.errors + destTree.errors { stats.error(e) }
@@ -244,11 +254,16 @@ func execute(_ opts: Options) -> Int32 {
         term.log("")
     }
 
+    /// A yes/no question before anything has changed. nil: Ctrl-C. Waiting is not counted as running.
+    func confirm(_ question: String, no: String) -> Bool? {
+        let asked = Date()
+        defer { stats.update { $0.waited += Date().timeIntervalSince(asked) } }
+        return term.confirm(term.bold(question) + "  [y] yes   [n] \(no)  (default n): ", cancellation: cancellation)
+    }
+
     // --- Direction check ----------------------------------------------------------------------
     // Are the folders the right way round? Judged from both complete scans, before any change.
     // --yes and --force do not answer this one: they are about deletions.
-    let direction = DirectionCheck.evaluate(source: sourceTree, destination: destTree, window: mtimeWindow,
-                                            limitedMetadata: limited, history: history)
     if !opts.quiet || direction.verdict == .reversed {
         for line in direction.report(term) { term.log(line) }
         term.log("")
@@ -258,13 +273,11 @@ func execute(_ opts: Options) -> Int32 {
             term.log(term.yellow("  Continuing: --allow-older-source was given."))
         } else if isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1 {
             for line in route.lines(term, width: term.width) { term.log(line) }
-            FileHandle.standardError.write((term.bold("  Copy in this direction anyway?") + "  [y] yes   [n] no — change nothing  (default n): ").data(using: .utf8)!)
-            let answer = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "n"
-            if cancellation.isCancelled {
+            guard let goAhead = confirm("  Copy in this direction anyway?", no: "no — change nothing") else {
                 term.log(term.red("✖ INTERRUPTED — nothing was changed."))
                 return 130
             }
-            guard answer == "y" || answer == "yes" else {
+            guard goAhead else {
                 var swapped = opts
                 swapped.source = dst; swapped.destination = src
                 swapped.dryRun = true; swapped.yes = false; swapped.force = false
@@ -313,8 +326,21 @@ func execute(_ opts: Options) -> Int32 {
         }
     }
 
-    if plan.isEmpty && stats.snapshot.errors.isEmpty {
-        // Nothing to do — still report the verdict so the user sees the trust statement.
+    // --- Free space ---------------------------------------------------------------------------
+    // An estimate (sparse and compressed files take less), so it warns and asks but never refuses.
+    let growth = plan.bytesAdded
+    let free = FolderProbe.probe(dst).freeBytes
+    if growth > free && free > 0 {
+        term.log(term.yellow(term.bold("Space     ▲ this needs about \(Format.bytes(growth)) more on the destination, which has \(Format.bytes(free)) free")))
+        if !plan.postDeletes.isEmpty { term.log("          Deletions come after copying, so they do not make room in time.") }
+        if !opts.dryRun && !opts.yes && isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1 {
+            guard let goAhead = confirm("  Copy as much as fits?", no: "no — change nothing") else {
+                term.log(term.red("✖ INTERRUPTED — nothing was changed."))
+                return 130
+            }
+            guard goAhead else { term.log("  Nothing was changed."); return 1 }
+        }
+        term.log("")
     }
 
     // --- Execute ------------------------------------------------------------------------------
@@ -337,11 +363,12 @@ func execute(_ opts: Options) -> Int32 {
             for line in route.lines(term, width: term.width) { term.log(line) }
             var approved = false
             var decided = false
+            let asked = Date()
             while !decided {
-                FileHandle.standardError.write("  Delete them from the destination?  [y] yes   [n] no — keep them   [l] list every path  (default n): ".data(using: .utf8)!)
                 // End of input (no terminal, e.g. cron without --yes) counts as "no".
-                let answer = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "n"
-                switch answer {
+                switch term.ask("  Delete them from the destination?  [y] yes   [n] no — keep them   [l] list every path  (default n): ",
+                                cancellation: cancellation) {
+                case nil: decided = true   // Ctrl-C: the executor sees the flag and stops
                 case "y", "yes":
                     approved = true; decided = true
                 case "l", "list":
@@ -355,12 +382,13 @@ func execute(_ opts: Options) -> Int32 {
                 }
             }
             term.log("")
-            stats.update { $0.deletesPending = 0 }
+            stats.update { $0.deletesPending = 0; $0.waited += Date().timeIntervalSince(asked) }
             if !opts.quiet { term.startLive { frame.lines() } }
             return approved
         }
     }
-    let listActions = (opts.verbose || opts.dryRun) && !opts.quiet
+    if let changes { execOptions.onAction = changes.add }
+    let listActions = (opts.verbose || opts.dryRun) && !opts.quiet && changes == nil
     if listActions {
         execOptions.onAction = { action, outcome in
             let tag = outcome.hasPrefix("ERROR") ? term.red(outcome) : term.dim(outcome)
@@ -375,25 +403,31 @@ func execute(_ opts: Options) -> Int32 {
 
     // --- Summary & verdict --------------------------------------------------------------------
     let s = stats.snapshot
-    let elapsed = Date().timeIntervalSince(s.startedAt)
+    let elapsed = s.elapsed
     let extrasLeft = plan.extraneous + s.deletesSkipped + s.keptForExcluded
     if listActions { term.log("") }
+    if let changes, !changes.isEmpty {
+        term.log(term.bold("Changes by folder"))
+        for line in changes.summary(term, maxLines: 20) { term.log("  " + line) }
+        term.log("")
+    }
 
     if !opts.quiet {
         for line in route.lines(term, width: term.width) { term.log(line) }
         var lines: [String] = []
-        lines.append("copied \(Format.count(s.filesCopied)) files (\(Format.bytes(s.bytesCopied)))"
-                     + (s.filesUpdated > 0 ? ", \(Format.count(s.filesUpdated)) of them replaced older versions" : ""))
+        let would = opts.dryRun
+        lines.append("\(would ? "would copy" : "copied") \(Format.count(s.filesCopied)) files (\(Format.bytes(s.bytesCopied)))"
+                     + (s.filesUpdated > 0 ? ", \(Format.count(s.filesUpdated)) of them \(would ? "replacing" : "replaced") older versions" : ""))
         if s.verified > 0 { lines.append("verified \(Format.count(s.verified)) copies by re-reading the destination (SHA-256)") }
         if s.hashedIdentical > 0 { lines.append("\(Format.count(s.hashedIdentical)) files confirmed identical by SHA-256") }
         if plan.unchangedFiles > 0 { lines.append("\(Format.count(plan.unchangedFiles)) files (\(Format.bytes(plan.unchangedBytes))) unchanged by size+mtime — not re-read") }
-        if s.metaUpdated > 0 { lines.append("metadata refreshed on \(Format.count(s.metaUpdated)) files") }
+        if s.metaUpdated > 0 { lines.append("\(would ? "would refresh metadata" : "metadata refreshed") on \(Format.count(s.metaUpdated)) files") }
         if s.symlinks > 0 { lines.append("\(Format.count(s.symlinks)) symlinks") }
-        if s.dirsCreated > 0 { lines.append("\(Format.count(s.dirsCreated)) directories created") }
-        if s.deleted > 0 { lines.append("\(Format.count(s.deleted)) items deleted") }
+        if s.dirsCreated > 0 { lines.append("\(Format.count(s.dirsCreated)) directories \(would ? "to create" : "created")") }
+        if s.deleted > 0 { lines.append("\(Format.count(s.deleted)) items \(would ? "would be deleted" : "deleted")") }
         if s.keptForExcluded > 0 { lines.append(term.yellow("\(Format.count(s.keptForExcluded)) folders not deleted: they still hold items that are excluded from this backup")) }
         if extrasLeft > s.keptForExcluded { lines.append(term.yellow("\(Format.count(extrasLeft - s.keptForExcluded)) extra items remain in the destination" + (s.deletesSkipped > 0 ? " (kept at your request)" : " (no --delete)"))) }
-        lines.append("elapsed \(Format.duration(elapsed))" + (s.bytesCopied > 0 && elapsed > 0 ? " · \(Format.rate(Double(s.bytesCopied) / elapsed)) effective" : ""))
+        lines.append("elapsed \(Format.duration(elapsed))" + (s.bytesCopied > 0 && elapsed > 0 && !would ? " · \(Format.rate(Double(s.bytesCopied) / elapsed)) effective" : ""))
         term.log(term.bold("Summary  ") + lines.joined(separator: "\n         "))
     }
 
@@ -548,6 +582,7 @@ final class FrameBuilder {
     var expectedDestination = 0
     /// Shown at the top of the block in every phase, so it is always clear what is copied where.
     var route: Route?
+    var cancellation: Cancellation?
     var steps: [(name: String, phases: Set<Phase>)] = []
 
     init(term: Terminal, stats: Stats, dryRun: Bool) {
@@ -591,9 +626,13 @@ final class FrameBuilder {
         let width = term.width
         spinnerIndex = (spinnerIndex + 1) % spinner.count
         let spin = term.cyan(spinner[spinnerIndex])
-        let elapsed = Date().timeIntervalSince(s.startedAt)
+        let elapsed = s.elapsed
         var out: [String] = route?.lines(term, width: width) ?? []
         if let line = stepLine(s.phase) { out.append(line) }
+        if cancellation?.isCancelled == true {
+            out.append("\(spin) " + term.yellow(term.bold("Stopping…") + "  putting unfinished files away; run again later to continue"))
+            return out
+        }
 
         switch s.phase {
         case .scanning, .planning:
@@ -643,8 +682,8 @@ final class FrameBuilder {
             switch s.phase {
             case .removingConflicts: phaseName = "Removing replaced items"
             case .creatingDirectories: phaseName = "Creating directories"
-            case .syncingFiles: phaseName = dryRun ? "Checking files (dry run)" : "Copying files (pass 1/2)"
-            case .verifying: phaseName = "Verifying and stamping copies (pass 2/2)"
+            case .syncingFiles: phaseName = dryRun ? "Checking files (dry run)" : "Copying files"
+            case .verifying: phaseName = "Verifying copies (reading them back)"
             case .deleting: phaseName = "Deleting extraneous items"
             case .directoryMetadata: phaseName = "Applying directory metadata"
             case .flushing: phaseName = "Flushing destination to disk"
@@ -705,13 +744,19 @@ func interactive() -> Int32 {
         var dry = opts
         dry.dryRun = true
         announce(dry, "Dry run — nothing will be changed")
-        let rc = execute(dry)
+        let changes = ChangeList()
+        let rc = execute(dry, changes: changes)
         guard rc == 0 else { return rc }
         term.log("")
+        if changes.isEmpty { return 0 }   // already in sync: nothing to run for real
         for line in Route(source: opts.source, destination: opts.destination).lines(term, width: term.width) { term.log(line) }
-        FileHandle.standardError.write(term.bold("Run it for real now?").data(using: .utf8)! + "  [y] yes   [n] no  (default n): ".data(using: .utf8)!)
-        let answer = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "n"
-        if Interrupts.cancellation.isCancelled { return 130 }
+        var answer: String?
+        repeat {
+            answer = term.ask(term.bold("Run it for real now?") + "  [y] yes   [n] no   [l] list every change  (default n): ",
+                              cancellation: Interrupts.cancellation)
+            if answer == "l" || answer == "list" { for line in changes.all(term) { term.log("  " + line) } }
+        } while answer == "l" || answer == "list"
+        if answer == nil { return 130 }
         guard answer == "y" || answer == "yes" else {
             term.log(term.dim("Nothing was changed. To run it later:  ") + term.cyan(opts.commandLine()))
             return 0
@@ -733,7 +778,9 @@ func interactive() -> Int32 {
         var audit = opts
         audit.compare = .hash; audit.verify = true; audit.fsync = true
         audit.allowOlderSource = true   // pass 1 has already checked the direction, or asked
-        announce(audit, "Pass 2 of 2 — full SHA-256 audit of every file")
+        var shown = audit
+        shown.allowOlderSource = false   // internal; not something to repeat by hand
+        announce(shown, "Pass 2 of 2 — full SHA-256 audit of every file")
         return execute(audit)
     }
 }

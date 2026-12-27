@@ -68,6 +68,7 @@ final class RawTerminal {
     private static var saved = termios()
     private static var active = false
     private var pending: [Key] = []
+    private var drawn: (lines: [String], cols: Int, rows: Int)? = nil
 
     init() {
         tcgetattr(STDIN_FILENO, &RawTerminal.saved)
@@ -146,6 +147,10 @@ final class RawTerminal {
 
     /// Draw a whole frame: every line cleared to the end, nothing below it left over.
     func draw(_ lines: [String]) {
+        // The wizard redraws 4 times a second to notice a resize; most frames are the same.
+        let (cols, rows) = size
+        if let d = drawn, d.cols == cols, d.rows == rows, d.lines == lines { return }
+        drawn = (lines, cols, rows)
         var s = "\u{1B}[H"
         for (i, l) in lines.enumerated() {
             s += l + "\u{1B}[K"

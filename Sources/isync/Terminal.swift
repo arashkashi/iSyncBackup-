@@ -11,6 +11,8 @@ final class Terminal {
     private var timer: DispatchSourceTimer?
     private var renderer: (() -> [String])?
     private let queue = DispatchQueue(label: "isync.terminal")
+    /// Permanent lines waiting for the next frame while the live block is showing.
+    private var queued: [String] = []
 
     init(color: Bool) {
         isTTY = isatty(STDERR_FILENO) == 1
@@ -27,16 +29,24 @@ final class Terminal {
         FileHandle.standardError.write(s.data(using: .utf8)!)
     }
 
-    /// Print a permanent line (above the live block if one is showing).
+    /// Text without a line break after it (a question).
+    func print(_ s: String) { lock.lock(); raw(s); lock.unlock() }
+
+    /// Print a permanent line (above the live block if one is showing). With a live block the line
+    /// appears with the next frame, at most 0.1 s later: redrawing the block for every line made
+    /// long listings many times slower than the work they describe.
     func log(_ line: String) {
         lock.lock(); defer { lock.unlock() }
-        if liveLines > 0 {
-            raw("\u{1B}[\(liveLines)A\u{1B}[0J" + line + "\n")
-            liveLines = 0
-            if let r = renderer { drawLocked(r()) }
-        } else {
-            raw(line + "\n")
-        }
+        guard renderer != nil else { raw(line + "\n"); return }
+        queued.append(line)
+        if queued.count >= 2000 { flushQueuedLocked() }
+    }
+
+    private func flushQueuedLocked() {
+        guard !queued.isEmpty else { return }
+        raw((liveLines > 0 ? "\u{1B}[\(liveLines)A\u{1B}[0J" : "") + queued.joined(separator: "\n") + "\n")
+        liveLines = 0
+        queued.removeAll(keepingCapacity: true)
     }
 
     func startLive(_ render: @escaping () -> [String]) {
@@ -55,15 +65,18 @@ final class Terminal {
     private func frame() {
         lock.lock(); defer { lock.unlock() }
         guard let r = renderer else { return }
+        flushQueuedLocked()
         drawLocked(r())
     }
 
     private func drawLocked(_ lines: [String]) {
-        var s = ""
-        if liveLines > 0 { s += "\u{1B}[\(liveLines)A" }
-        s += "\u{1B}[0J"
-        for l in lines { s += l + "\n" }
-        raw(s)
+        // A line that wraps takes two rows, the next frame then moves up too little and the block
+        // creeps down the screen: cut every line to the window here, whoever built it. Lines are
+        // overwritten in place rather than cleared first, which would flicker.
+        let w = width
+        var s = liveLines > 0 ? "\u{1B}[\(liveLines)A" : ""
+        for l in lines { s += clipStyled(l, w - 1) + "\u{1B}[K\n" }
+        raw(s + "\u{1B}[0J")
         liveLines = lines.count
     }
 
@@ -73,6 +86,7 @@ final class Terminal {
         timer = nil
         lock.lock(); defer { lock.unlock() }
         renderer = nil
+        flushQueuedLocked()
         if liveLines > 0 {
             raw("\u{1B}[\(liveLines)A\u{1B}[0J")
             liveLines = 0
@@ -89,6 +103,22 @@ final class Terminal {
     func red(_ s: String) -> String { wrap(s, "31") }
     func yellow(_ s: String) -> String { wrap(s, "33") }
     func cyan(_ s: String) -> String { wrap(s, "36") }
+}
+
+/// `s` cut to `width` terminal columns; colour codes take no room and are always closed.
+func clipStyled(_ s: String, _ width: Int) -> String {
+    var out = ""
+    var used = 0
+    var escape = false
+    var styled = false
+    for c in s {
+        if escape { out.append(c); if c.isLetter { escape = false }; continue }
+        if c == "\u{1B}" { out.append(c); escape = true; styled = true; continue }
+        let w = columns(c)
+        if used + w > width { return out + (styled ? "\u{1B}[0m" : "") }
+        out.append(c); used += w
+    }
+    return out
 }
 
 enum Format {

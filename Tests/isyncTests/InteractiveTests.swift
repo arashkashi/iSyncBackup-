@@ -146,4 +146,37 @@ final class WidthTests: XCTestCase {
         l = Line("پوشه 📁 " + String(repeating: "日", count: 30))
         XCTAssertLessThanOrEqual(columns(l.render(width: 30, color: false)), 30)
     }
+
+    // MARK: live view and change summary
+
+    func testStyledLinesAreCutByVisibleWidth() {
+        let s = "\u{1B}[1mbold\u{1B}[0m and \u{1B}[31mred text\u{1B}[0m"
+        XCTAssertEqual(clipStyled(s, 80), s, "short lines are left alone")
+        let cut = clipStyled(s, 11)
+        XCTAssertTrue(cut.hasSuffix("\u{1B}[0m"), "a cut line never leaves a colour switched on")
+        XCTAssertEqual(cut.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression), "bold and re")
+        XCTAssertEqual(clipStyled("日本語", 5), "日本", "wide characters count two")
+    }
+
+    func testChangesAreGroupedByFolder() {
+        func e(_ p: String, _ size: Int64, _ kind: EntryKind = .file) -> Entry {
+            Entry(relPath: p, kind: kind, size: size, mtime: timespec(), mode: 0o644, flags: 0, dev: 1, ino: 1, nlink: 1, linkTarget: nil)
+        }
+        let c = ChangeList()
+        XCTAssertTrue(c.isEmpty)
+        c.add(Action(kind: .copy, relPath: "Docs/a", src: e("Docs/a", 10), dst: nil, reason: "new"), "would copy (new)")
+        c.add(Action(kind: .copy, relPath: "Docs/x/b", src: e("Docs/x/b", 5), dst: e("Docs/x/b", 4), reason: "size changed"), "would copy (size changed)")
+        c.add(Action(kind: .hashCompare, relPath: "Docs/c", src: e("Docs/c", 5), dst: e("Docs/c", 5), reason: "mtime changed"), "identical by SHA-256 (mtime changed)")
+        c.add(Action(kind: .delete, relPath: "Old/z", src: nil, dst: e("Old/z", 7), reason: "not in source"), "delete")
+        c.add(Action(kind: .copy, relPath: "top", src: e("top", 1), dst: nil, reason: "new"), "would copy (new)")
+        let g = c.groups(depth: 1)
+        XCTAssertEqual(Set(g.keys), ["Docs/", "Old/", "(files directly in the folder)"])
+        XCTAssertEqual(g["Docs/"]?.new, 1); XCTAssertEqual(g["Docs/"]?.updated, 1); XCTAssertEqual(g["Docs/"]?.details, 1)
+        XCTAssertEqual(g["Old/"]?.deletedBytes, 7)
+        let lines = c.summary(Terminal(color: false), maxLines: 2)
+        XCTAssertTrue(lines[0].hasPrefix("Old/"), "what is lost comes first")
+        XCTAssertEqual(lines.last, "… and 1 more folder")
+        XCTAssertEqual(Set(c.groups(depth: 2).keys), ["Docs/", "Docs/x/", "Old/", "(files directly in the folder)"])
+        XCTAssertEqual(c.all(Terminal(color: false)).count, 5)
+    }
 }

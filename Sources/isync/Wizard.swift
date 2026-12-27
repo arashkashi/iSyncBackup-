@@ -851,6 +851,14 @@ final class Wizard {
             }
             if !suggestion.notes.isEmpty { head.append(Line()) }
 
+            let enterHint: String
+            switch list.current?.target {
+            case .start?: enterHint = "start"
+            case .back?: enterHint = "go back"
+            case .setting(6)?: enterHint = "edit"
+            case .setting(100)?: enterHint = "use it"
+            default: enterHint = "change"
+            }
             var foot: [Line] = [Line()]
             if case .setting(let id)? = list.current?.target {
                 for t in wrap(help(id), w - 4).prefix(3) { foot.append(Line("  " + t, "2", drop: 3)) }
@@ -863,12 +871,13 @@ final class Wizard {
                 let prefix = cmds.count > 1 ? (i == 0 ? "1. " : (start == .dryRunFirst && check != .twoPass ? "2. if you say yes: " : "2. ")) : ""
                 for t in wrap(prefix + c, w - 4).prefix(3) { foot.append(Line("   " + t, "36", drop: 1)) }
             }
-            foot.append(keyHints([("↑↓", "move"), ("←→ Space", "change"), ("Enter", "start"), ("r", "reset to suggested"), ("Esc", "back")]))
+            foot.append(keyHints([("↑↓", "move"), ("←→ Space", "change"), ("Enter", enterHint), ("s", "start"), ("r", "reset"), ("Esc", "back")]))
             show(header: head, list: &list, footer: foot)
 
             guard let k = try key() else { continue }
             message = nil
             var delta = 0
+            if k == .char("s") { list.sel = list.rows.firstIndex { $0.target == .start } ?? list.sel }
             switch k {
             case .up: list.move(-1)
             case .down: list.move(1)
@@ -879,7 +888,7 @@ final class Wizard {
             case .char("r"): applySuggestion(); build()
             case .left: delta = -1
             case .right, .space: delta = 1
-            case .enter:
+            case .enter, .char("s"):
                 switch list.current?.target {
                 case .start?:
                     if let p = problem() { message = ("▲ " + p, "33"); continue }
