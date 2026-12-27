@@ -14,7 +14,10 @@ PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ✔ $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  ✖ $1"; }
 check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
-run()  { "$ISYNC" --no-color "$@" 2>&1; }
+# The fixtures below write to both sides moments apart; on a busy machine that is enough to make the
+# destination look newer. Sections 1-10 are not about that, so they say the direction is intended.
+DIRECTION=--allow-older-source
+run()  { "$ISYNC" --no-color $DIRECTION "$@" 2>&1; }
 
 echo "work dir: $WORK"
 mkdir -p "$SRC/docs/nested/deep" "$SRC/Photos" "$SRC/empty-dir" "$DST"
@@ -207,6 +210,7 @@ check ".isyncignore itself copied"               '[ -f "$DST/.isyncignore" ]'
 
 echo
 echo "11) direction check: an old backup must not overwrite newer live data"
+DIRECTION=
 L="$WORK/live"; B="$WORK/bak"; mkdir -p "$L" "$B"
 for i in 1 2 3; do echo "old $i" > "$L/f$i"; touch -t 202401010000 "$L/f$i"; done
 ISYNC_HISTORY=off run "$L" "$B" >/dev/null
@@ -229,6 +233,28 @@ echo "newer still, and longer" > "$L/f2"
 out="$(run --allow-older-source "$B" "$L" </dev/null)"; rc=$?
 check "--allow-older-source restores"            '[ $rc -eq 0 ] && [ "$(cat "$L/f2")" = "old 2" ]'
 export ISYNC_HISTORY="$SAVED"
+
+echo
+echo "12) locked and read-only items, housekeeping in deleted folders, names differing only in case"
+export ISYNC_HISTORY=off; DIRECTION=--allow-older-source
+K="$WORK/lk"; KB="$WORK/lk-bak"; mkdir -p "$K/ld" "$K/ro"; echo a > "$K/locked"; echo b > "$K/ld/f"; echo c > "$K/ro/f"
+chflags uchg "$K/locked" "$K/ld"; chmod 555 "$K/ro"
+out="$(run "$K" "$KB")"; rc=$?
+check "locked and read-only items copy cleanly"  '[ $rc -eq 0 ] && [ "$(stat -f %Sf "$KB/locked")" = "uchg" ] && [ "$(stat -f %Sf "$KB/ld")" = "uchg" ]'
+chflags nouchg "$K/locked" "$K/ld"; chmod 755 "$K/ro"; echo n > "$K/ro/new"; chmod 555 "$K/ro"
+out="$(run "$K" "$KB")"; rc=$?
+check "unlocking and additions follow"           '[ $rc -eq 0 ] && [ "$(stat -f %Sf "$KB/locked")" = "-" ] && [ -f "$KB/ro/new" ] && [ "$(stat -f %Lp "$KB/ro")" = "555" ]'
+mkdir "$KB/gone"; touch "$KB/gone/.DS_Store" "$KB/gone/x"
+out="$(run --delete --yes "$K" "$KB")"; rc=$?
+check ".DS_Store does not block a deletion"      '[ $rc -eq 0 ] && [ ! -e "$KB/gone" ]'
+chflags -R nouchg "$K" "$KB"; chmod -R u+w "$K" "$KB"
+if hdiutil create -size 20m -fs "Case-sensitive APFS" -volname isyncCS -type SPARSE "$WORK/cs" -quiet && mkdir "$WORK/cs-mnt" \
+   && hdiutil attach "$WORK/cs.sparseimage" -mountpoint "$WORK/cs-mnt" -nobrowse -quiet; then
+  echo one > "$WORK/cs-mnt/Foo"; echo two > "$WORK/cs-mnt/foo"
+  out="$(run "$WORK/cs-mnt" "$WORK/cs-bak")"; rc=$?
+  check "Foo and foo: never a false SYNCED"      '[ $rc -eq 2 ] && echo "$out" | grep -q "only in upper/lower case"'
+  hdiutil detach "$WORK/cs-mnt" -quiet || hdiutil detach "$WORK/cs-mnt" -force -quiet
+fi
 
 echo
 echo "=== $PASS passed, $FAIL failed ==="
