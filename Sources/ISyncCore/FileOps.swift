@@ -13,8 +13,11 @@ let COPYFILE_NOFOLLOW_DST_: UInt32 = 1 << 19
 public struct FileOpError: Error, CustomStringConvertible {
     public let op: String
     public let message: String
+    /// errno of the failed call (0 when the failure is not a system call's).
+    public let code: Int32
     public var description: String { "\(op): \(message)" }
     init(_ op: String, _ message: String? = nil) {
+        code = message == nil ? errno : 0
         self.op = op
         self.message = message ?? errnoMessage()
     }
@@ -185,12 +188,62 @@ public enum FileOps {
     /// Permissions, flags, ACLs, xattrs and times from `src`. When `mtime` is given, the
     /// destination is stamped with that (scanned) value rather than the source's current one.
     public static func copyMetadata(from src: String, to dst: String, mtime: timespec? = nil) throws {
-        if copyfile(src, dst, nil, COPYFILE_METADATA_ | COPYFILE_NOFOLLOW_SRC_ | COPYFILE_NOFOLLOW_DST_) != 0 {
-            throw FileOpError("copy metadata (xattrs/permissions/times)")
+        let what = COPYFILE_METADATA_ | COPYFILE_NOFOLLOW_SRC_ | COPYFILE_NOFOLLOW_DST_
+        // A locked destination (uchg) refuses all of this: unlock it and try once more. The lock
+        // state of the source is what copyfile leaves behind.
+        if copyfile(src, dst, nil, what) != 0 {
+            // (Not judged by errno: for a locked folder copyfile reports "Bad file descriptor".)
+            let failure = FileOpError("copy metadata (xattrs/permissions/times)")
+            guard unlock(dst) != nil else { throw failure }
+            if copyfile(src, dst, nil, what) != 0 { throw FileOpError("copy metadata (xattrs/permissions/times)") }
         }
         if let m = mtime {
             var times = [m, m]
-            if utimensat(AT_FDCWD, dst, &times, AT_SYMLINK_NOFOLLOW) != 0 { throw FileOpError("set mtime") }
+            if utimensat(AT_FDCWD, dst, &times, AT_SYMLINK_NOFOLLOW) != 0 {
+                // The source is locked, so its copy now is too: lift the lock just for the timestamp.
+                guard errno == EPERM, let flags = unlock(dst) else { throw FileOpError("set mtime") }
+                let ok = utimensat(AT_FDCWD, dst, &times, AT_SYMLINK_NOFOLLOW) == 0
+                let failure = FileOpError("set mtime")
+                if lchflags(dst, flags) != 0 { throw FileOpError("lock again") }
+                if !ok { throw failure }
+            }
+        }
+    }
+
+    /// Clears a user lock (uchg/uappnd). Returns the flags it had, or nil if it was not locked.
+    @discardableResult
+    static func unlock(_ path: String) -> UInt32? {
+        var st = stat()
+        guard lstat(path, &st) == 0, st.st_flags & (UInt32(UF_IMMUTABLE) | UInt32(UF_APPEND)) != 0 else { return nil }
+        clearImmutable(path, flags: st.st_flags)
+        return st.st_flags
+    }
+
+    /// Makes a locked or read-only folder writable for its owner. Returns false if it already was
+    /// (so the failure has another cause) or cannot be changed. The caller must see to it that the
+    /// folder's real permissions are applied again afterwards.
+    static func makeWritable(directory path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return false }
+        let wasLocked = unlock(path) != nil
+        let mode = st.st_mode & 0o7777
+        if mode & 0o700 == 0o700 { return wasLocked }
+        return chmod(path, mode | 0o700) == 0
+    }
+
+    /// Names we never back up and so never list: macOS housekeeping and our own temp files.
+    private static let disposable = IgnoreRules(patterns: IgnoreRules.internalPatterns + IgnoreRules.defaultPatterns)
+
+    /// Deletes housekeeping *files* (.DS_Store, .isync-tmp-*) that keep a folder from being removed.
+    /// Returns the names that are left.
+    static func clearHousekeeping(in directory: String) -> [String] {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return [] }
+        return names.filter { name in
+            var st = stat()
+            let p = directory + "/" + name
+            guard disposable.matches(relPath: name, name: name, isDirectory: false),
+                  lstat(p, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return true }
+            return unlink(p) != 0
         }
     }
 

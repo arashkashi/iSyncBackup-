@@ -376,7 +376,7 @@ func execute(_ opts: Options) -> Int32 {
     // --- Summary & verdict --------------------------------------------------------------------
     let s = stats.snapshot
     let elapsed = Date().timeIntervalSince(s.startedAt)
-    let extrasLeft = plan.extraneous + s.deletesSkipped
+    let extrasLeft = plan.extraneous + s.deletesSkipped + s.keptForExcluded
     if listActions { term.log("") }
 
     if !opts.quiet {
@@ -391,7 +391,8 @@ func execute(_ opts: Options) -> Int32 {
         if s.symlinks > 0 { lines.append("\(Format.count(s.symlinks)) symlinks") }
         if s.dirsCreated > 0 { lines.append("\(Format.count(s.dirsCreated)) directories created") }
         if s.deleted > 0 { lines.append("\(Format.count(s.deleted)) items deleted") }
-        if extrasLeft > 0 { lines.append(term.yellow("\(Format.count(extrasLeft)) extra items remain in the destination" + (s.deletesSkipped > 0 ? " (kept at your request)" : " (no --delete)"))) }
+        if s.keptForExcluded > 0 { lines.append(term.yellow("\(Format.count(s.keptForExcluded)) folders not deleted: they still hold items that are excluded from this backup")) }
+        if extrasLeft > s.keptForExcluded { lines.append(term.yellow("\(Format.count(extrasLeft - s.keptForExcluded)) extra items remain in the destination" + (s.deletesSkipped > 0 ? " (kept at your request)" : " (no --delete)"))) }
         lines.append("elapsed \(Format.duration(elapsed))" + (s.bytesCopied > 0 && elapsed > 0 ? " · \(Format.rate(Double(s.bytesCopied) / elapsed)) effective" : ""))
         term.log(term.bold("Summary  ") + lines.joined(separator: "\n         "))
     }
@@ -410,7 +411,11 @@ func execute(_ opts: Options) -> Int32 {
 
     let verdict: String
     let exitCode: Int32
-    if !completed {
+    if !completed, let why = s.stoppedBecause {
+        verdict = "STOPPED — NOT SYNCED: \(why). \(Format.count(s.actionsDone)) of \(Format.count(s.actionsTotal)) actions were completed. Reconnect it and run again to finish."
+        exitCode = 2
+        term.log(term.red(term.bold("✖ " + verdict)))
+    } else if !completed {
         verdict = "INTERRUPTED — NOT SYNCED. \(Format.count(s.actionsDone)) of \(Format.count(s.actionsTotal)) actions were completed."
             + (s.unfinalized > 0 ? " \(Format.count(s.unfinalized)) copied files were not yet verified; the next run re-checks them." : "")
             + " Run again to finish."

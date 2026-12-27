@@ -51,6 +51,10 @@ public final class Stats {
         public var deletesPending = 0
         /// Extraneous deletions the user declined at the prompt.
         public var deletesSkipped = 0
+        /// Folders not deleted because they hold items the exclusions leave alone.
+        public var keptForExcluded = 0
+        /// Why the run gave up early (a drive disappeared); nil when it did not.
+        public var stoppedBecause: String? = nil
         public var sourceChangedDuringCopy = 0
         public var errors: [SyncError] = []
         public var warnings: [SyncError] = []

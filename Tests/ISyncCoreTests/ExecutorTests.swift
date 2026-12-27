@@ -150,4 +150,93 @@ final class ExecutorTests: XCTestCase {
         XCTAssertEqual(a.st_mtimespec, b.st_mtimespec)
         XCTAssertEqual(b.st_mode & 0o7777, 0o640)
     }
+
+    // MARK: locked and read-only items
+
+    func flags(_ p: String) -> UInt32 { var st = stat(); lstat(p, &st); return st.st_flags }
+    func mode(_ p: String) -> mode_t { var st = stat(); lstat(p, &st); return st.st_mode & 0o7777 }
+    /// Runs the whole cycle and then expects a second plan to find nothing left to do.
+    func syncAndExpectNothingLeft(file: StaticString = #filePath, line: UInt = #line) {
+        let (p, s, d) = makePlan()
+        let (snap, ok) = run(p, s, d)
+        XCTAssertTrue(ok, file: file, line: line)
+        XCTAssertEqual(snap.errors.map(\.description), [], file: file, line: line)
+        let left = makePlan().0
+        XCTAssertTrue(left.isEmpty, "left: \((left.fileActions + left.dirMeta).map { "\($0.relPath) \($0.reason)" })", file: file, line: line)
+    }
+
+    func testLockedItemsAreCopiedUpdatedAndUnlocked() {
+        defer { for r in [src, dst] { for p in ["/locked", "/ld"] { lchflags(r + p, 0) } } }
+        write(src + "/locked", "v1"); write(src + "/ld/f", "x")
+        lchflags(src + "/locked", UInt32(UF_IMMUTABLE)); lchflags(src + "/ld", UInt32(UF_IMMUTABLE))
+        syncAndExpectNothingLeft()
+        XCTAssertEqual(flags(dst + "/locked") & UInt32(UF_IMMUTABLE), UInt32(UF_IMMUTABLE), "the lock is part of the backup")
+
+        // A new file appears in the locked folder.
+        lchflags(src + "/ld", 0); write(src + "/ld/new", "n"); lchflags(src + "/ld", UInt32(UF_IMMUTABLE))
+        syncAndExpectNothingLeft()
+        XCTAssertTrue(exists(dst + "/ld/new"))
+        XCTAssertEqual(flags(dst + "/ld") & UInt32(UF_IMMUTABLE), UInt32(UF_IMMUTABLE), "locked again afterwards")
+
+        lchflags(src + "/locked", 0); lchflags(src + "/ld", 0)
+        syncAndExpectNothingLeft()
+        XCTAssertEqual(flags(dst + "/locked"), 0)
+    }
+
+    func testReadOnlyFoldersGainAndLoseItems() {
+        defer { for r in [src, dst] { chmod(r + "/ro", 0o755) } }
+        write(src + "/ro/a", "a"); write(src + "/ro/b", "b"); chmod(src + "/ro", 0o555)
+        syncAndExpectNothingLeft()
+        chmod(src + "/ro", 0o755)
+        write(src + "/ro/c", "c"); write(src + "/ro/sub/d", "d"); unlink(src + "/ro/a")
+        symlink("b", src + "/ro/link")
+        chmod(src + "/ro", 0o555)
+        syncAndExpectNothingLeft()
+        XCTAssertTrue(exists(dst + "/ro/c") && exists(dst + "/ro/sub/d") && !exists(dst + "/ro/a"))
+        XCTAssertEqual(mode(dst + "/ro"), 0o555, "read-only again afterwards")
+    }
+
+    // MARK: deleting folders that hold things the scan left out
+
+    func testHousekeepingFilesDoNotKeepADeletedFolderAlive() {
+        write(dst + "/gone/x", "x"); write(dst + "/gone/.DS_Store", "ds"); write(dst + "/gone/.isync-tmp-abc", "t")
+        let scanner = Scanner(options: ScanOptions(excludes: IgnoreRules(patterns: IgnoreRules.internalPatterns + IgnoreRules.defaultPatterns)))
+        let s = scanner.scan(root: src, foldKeys: true), d = scanner.scan(root: dst, foldKeys: true)
+        var o = PlanOptions(); o.deleteExtraneous = true
+        let (snap, _) = run(Planner.plan(source: s, destination: d, options: o), s, d)
+        XCTAssertTrue(snap.errors.isEmpty)
+        XCTAssertFalse(exists(dst + "/gone"))
+    }
+
+    func testExcludedItemsInADeletedFolderAreKeptAndAreNotAnError() {
+        write(dst + "/gone/deep/x", "x"); write(dst + "/gone/deep/keep.me", "precious")
+        let scanner = Scanner(options: ScanOptions(excludes: IgnoreRules(patterns: ["*.me"])))
+        let s = scanner.scan(root: src, foldKeys: true), d = scanner.scan(root: dst, foldKeys: true)
+        var o = PlanOptions(); o.deleteExtraneous = true
+        let (snap, _) = run(Planner.plan(source: s, destination: d, options: o), s, d)
+        XCTAssertTrue(snap.errors.isEmpty)
+        XCTAssertEqual(snap.deleted, 1)
+        XCTAssertEqual(snap.keptForExcluded, 2, "deep and gone")
+        XCTAssertTrue(exists(dst + "/gone/deep/keep.me"))
+    }
+
+    // MARK: a drive disappears
+
+    func testASideDisappearingStopsTheRunAndIsNotMistakenForDeletedFiles() {
+        for side in ["src", "dst"] {
+            for i in 0..<20 { write(src + "/\(side)\(i)", "data \(i)") }
+            let (p, s, d) = makePlan()
+            let path = root + "/" + side, moved = path + "-unplugged"
+            let (snap, ok) = run(p, s, d) { o in
+                o.jobs = 1
+                var n = 0
+                o.onAction = { _, _ in n += 1; if n == 5 { rename(path, moved) } }
+            }
+            XCTAssertFalse(ok)
+            XCTAssertEqual(snap.errors.count, 1, "one clear error, not one per remaining file")
+            XCTAssertNotNil(snap.stoppedBecause)
+            XCTAssertTrue(snap.warnings.isEmpty, "\(side): not 'removed during the run'")
+            rename(moved, path)
+        }
+    }
 }

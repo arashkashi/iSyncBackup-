@@ -48,6 +48,16 @@ public final class Executor {
     private let pendingLock = NSLock()
     private var pending: [Pending] = []
     private var deletesApproved = true
+    /// Folders that could not be deleted because of excluded items inside (relative paths).
+    private var keptDirs = Set<String>()
+    private let stopLock = NSLock()
+    private var stopFlag = false
+    /// The user interrupted the run, or a drive disappeared.
+    private var stopping: Bool {
+        if cancel.isCancelled { return true }
+        stopLock.lock(); defer { stopLock.unlock() }
+        return stopFlag
+    }
 
     public init(plan: Plan, source: Tree, destination: Tree, options: ExecOptions, stats: Stats, cancellation: Cancellation) {
         self.plan = plan
@@ -58,7 +68,7 @@ public final class Executor {
         self.cancel = cancellation
     }
 
-    /// Returns false if the run was interrupted.
+    /// Returns false if the run did not finish: interrupted, or a drive disappeared.
     public func run() -> Bool {
         stats.update {
             $0.actionsTotal = plan.totalActions
@@ -66,20 +76,20 @@ public final class Executor {
         }
 
         stats.setPhase(.removingConflicts)
-        for a in plan.preDeletes { if cancel.isCancelled { return false }; perform(a, index: -1, worker: 0) }
+        for a in plan.preDeletes { if stopping { return false }; perform(a, index: -1, worker: 0) }
 
         stats.setPhase(.creatingDirectories)
-        for a in plan.mkdirs { if cancel.isCancelled { return false }; perform(a, index: -1, worker: 0) }
+        for a in plan.mkdirs { if stopping { return false }; perform(a, index: -1, worker: 0) }
 
         stats.setPhase(.syncingFiles)
         runParallel(count: plan.fileActions.count) { i, worker, buffer in
             self.perform(self.plan.fileActions[i], index: i, worker: worker, buffer: buffer)
         }
-        if cancel.isCancelled { noteUnfinalized(); return false }
+        if stopping { noteUnfinalized(); return false }
 
         stats.setPhase(.verifying)
         finalizeCopies()
-        if cancel.isCancelled { noteUnfinalized(); return false }
+        if stopping { noteUnfinalized(); return false }
 
         if !plan.postDeletes.isEmpty, !options.dryRun, let confirm = options.confirmDeletions {
             stats.setPhase(.confirming)
@@ -87,15 +97,15 @@ public final class Executor {
                 stats.update { $0.deletesSkipped = plan.postDeletes.count; $0.actionsDone += plan.postDeletes.count }
                 deletesApproved = false
             }
-            if cancel.isCancelled { return false }
+            if stopping { return false }
         }
         stats.setPhase(.deleting)
         if deletesApproved {
-            for a in plan.postDeletes { if cancel.isCancelled { return false }; perform(a, index: -1, worker: 0) }
+            for a in plan.postDeletes { if stopping { return false }; perform(a, index: -1, worker: 0) }
         }
 
         stats.setPhase(.directoryMetadata)
-        for a in plan.dirMeta { if cancel.isCancelled { return false }; perform(a, index: -1, worker: 0) }
+        for a in plan.dirMeta { if stopping { return false }; perform(a, index: -1, worker: 0) }
 
         if options.flushAtEnd && !options.dryRun {
             stats.setPhase(.flushing)
@@ -103,7 +113,21 @@ public final class Executor {
                 stats.error(SyncError(path: destination.root, op: "flush", message: "\(error)"))
             }
         }
-        return !cancel.isCancelled
+        return !stopping
+    }
+
+    /// After a failure: if a whole side is gone, every remaining action would fail too — or, with
+    /// the source gone, look like files deleted by the user. Stop instead.
+    private func stopIfDriveIsGone() {
+        guard !options.dryRun, !stopping else { return }
+        guard let gone = [source, destination].first(where: { !$0.rootIsPresent }) else { return }
+        stopLock.lock(); let first = !stopFlag; stopFlag = true; stopLock.unlock()
+        guard first else { return }
+        let which = gone === source ? "source" : "destination"
+        let e = SyncError(path: gone.root, op: "run", message: "the \(which) disappeared (drive disconnected?)")
+        stats.update { $0.stoppedBecause = e.message }
+        stats.error(e)
+        options.onError?(e)
     }
 
     private func noteUnfinalized() {
@@ -119,7 +143,7 @@ public final class Executor {
         DispatchQueue.concurrentPerform(iterations: workers) { worker in
             let buffer = UnsafeMutableRawPointer.allocate(byteCount: FileOps.chunkSize, alignment: 4096)
             defer { buffer.deallocate() }
-            while !cancel.isCancelled {
+            while !stopping {
                 let i = next.next()
                 guard i < count else { break }
                 body(i, worker, buffer)
@@ -138,7 +162,7 @@ public final class Executor {
             switch a.kind {
             case .mkdir:
                 outcome = "mkdir"
-                if !options.dryRun { try FileOps.makeDirectory(dstPath) }
+                if !options.dryRun { try inWritableParent(a.relPath) { try FileOps.makeDirectory(dstPath) } }
                 stats.update { $0.dirsCreated += 1 }
 
             case .copy:
@@ -155,13 +179,19 @@ public final class Executor {
             case .symlink:
                 outcome = "symlink"
                 if !options.dryRun {
-                    try FileOps.makeSymlink(target: a.src!.linkTarget ?? "", at: dstPath, existing: a.dst, mtime: a.src!.mtime)
+                    try inWritableParent(a.relPath) {
+                        try FileOps.makeSymlink(target: a.src!.linkTarget ?? "", at: dstPath, existing: a.dst, mtime: a.src!.mtime)
+                    }
                 }
                 stats.update { $0.symlinks += 1 }
 
             case .delete:
                 outcome = "delete"
-                if !options.dryRun { try FileOps.remove(a.dst!, at: dstPath) }
+                if !options.dryRun, try !delete(a, at: dstPath) {
+                    outcome = "kept (holds excluded items)"
+                    stats.update { $0.keptForExcluded += 1 }
+                    break
+                }
                 stats.update { $0.deleted += 1 }
 
             case .dirMeta:
@@ -182,6 +212,8 @@ public final class Executor {
         } catch is CancelledError {
             return
         } catch {
+            stopIfDriveIsGone()
+            if stopping { return }
             if a.src != nil && sourceVanished(srcPath) {
                 // The source changed under us. Not a backup failure: the next scan will see the
                 // current state. Reported as a warning (exit 3), like "modified during the run".
@@ -198,6 +230,41 @@ public final class Executor {
         }
         stats.update { $0.actionsDone += 1 }
         options.onAction?(a, outcome)
+    }
+
+    /// Operations that write to the parent folder; they fail when it is locked or read-only.
+    private static let parentOps: Set<String> = ["create temp file", "mkdir", "symlink", "remove old symlink", "unlink", "rmdir"]
+
+    /// Runs `body`; if it fails because the folder it writes to is locked (uchg) or read-only,
+    /// opens that folder and tries once more. The planner has already scheduled the folder's own
+    /// metadata for the end of the run, which puts the lock and permissions back.
+    private func inWritableParent<T>(_ relPath: String, _ body: () throws -> T) throws -> T {
+        do { return try body() } catch let e as FileOpError {
+            guard e.code == EPERM || e.code == EACCES, Executor.parentOps.contains(e.op),
+                  let slash = relPath.utf8.lastIndex(of: UInt8(ascii: "/")),   // the root itself is never touched
+                  FileOps.makeWritable(directory: destination.absolutePath(String(relPath[..<slash]))) else { throw e }
+            return try body()
+        }
+    }
+
+    /// Deletes one item. Returns false when a folder stays because of items the exclusions left
+    /// out of the scan: those were never offered for deletion, so they are not ours to delete.
+    private func delete(_ a: Action, at path: String) throws -> Bool {
+        do {
+            try inWritableParent(a.relPath) { try FileOps.remove(a.dst!, at: path) }
+            return true
+        } catch let e as FileOpError {
+            guard e.op == "rmdir", e.code == ENOTEMPTY else { throw e }
+            let left = FileOps.clearHousekeeping(in: path)
+            if left.isEmpty { try FileOps.remove(a.dst!, at: path); return true }
+            let unlisted = left.allSatisfy { name in
+                let rel = a.relPath + "/" + name
+                return keptDirs.contains(rel) || destination[rel] == nil
+            }
+            guard unlisted else { throw e }
+            keptDirs.insert(a.relPath)
+            return false
+        }
     }
 
     private func sourceVanished(_ path: String) -> Bool {
@@ -220,10 +287,12 @@ public final class Executor {
         let digest: SHA256Digest
         let bytes: Int64
         do {
-            (digest, bytes) = try FileOps.copyData(from: srcPath, to: dstPath, existing: a.dst, buffer: buffer,
-                                                   cancelled: { self.cancel.isCancelled }) { srcBytes, io in
-                accounted += Int64(srcBytes)
-                self.stats.addWork(bytes: Int64(srcBytes), io: Int64(io))
+            (digest, bytes) = try inWritableParent(a.relPath) {
+                try FileOps.copyData(from: srcPath, to: dstPath, existing: a.dst, buffer: buffer,
+                                     cancelled: { self.stopping }) { srcBytes, io in
+                    accounted += Int64(srcBytes)
+                    self.stats.addWork(bytes: Int64(srcBytes), io: Int64(io))
+                }
             }
         } catch {
             // Keep the progress bar honest: this action's byte budget is spent even though it failed.
@@ -247,10 +316,10 @@ public final class Executor {
         let sd: SHA256Digest, dd: SHA256Digest
         let sbytes: Int64, dbytes: Int64
         do {
-            (sd, sbytes) = try FileOps.hashFile(srcPath, buffer: buffer, cancelled: { self.cancel.isCancelled }) { n in
+            (sd, sbytes) = try FileOps.hashFile(srcPath, buffer: buffer, cancelled: { self.stopping }) { n in
                 self.stats.addWork(bytes: 0, io: Int64(n))
             }
-            (dd, dbytes) = try FileOps.hashFile(dstPath, buffer: buffer, cancelled: { self.cancel.isCancelled }) { n in
+            (dd, dbytes) = try FileOps.hashFile(dstPath, buffer: buffer, cancelled: { self.stopping }) { n in
                 self.stats.addWork(bytes: 0, io: Int64(n))
             }
         } catch {
@@ -294,7 +363,7 @@ public final class Executor {
             do {
                 let r = try FileOps.finalizeCopy(src: srcPath, dst: dstPath, entry: a.src!, expected: p.digest, expectedBytes: p.bytes,
                                                  verify: self.options.verify, fsync: self.options.fsync, buffer: buffer,
-                                                 cancelled: { self.cancel.isCancelled }) { n in
+                                                 cancelled: { self.stopping }) { n in
                     accounted += Int64(n)
                     self.stats.update { $0.finalizeBytesDone += Int64(n); $0.ioBytes += Int64(n) }
                 }
@@ -309,6 +378,8 @@ public final class Executor {
             } catch is CancelledError {
                 return
             } catch {
+                self.stopIfDriveIsGone()
+                if self.stopping { return }
                 if self.sourceVanished(srcPath) {
                     self.stats.update { $0.sourceChangedDuringCopy += 1 }
                     self.stats.warning(SyncError(path: a.relPath, op: "verify", message: "source no longer exists (removed during the run); run again"))
