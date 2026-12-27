@@ -82,8 +82,9 @@ Run `isync` with no arguments in a terminal:
 
    From and To stay on screen in every step and during the whole run.
 
-   Change anything with ←/→ or Space; `r` resets to the suggestions. Start runs it, or starts
-   with a dry run and then asks before changing anything.
+   Change anything with ←/→ or Space; `r` resets to the suggestions and `s` starts from any row.
+   Start runs it, or starts with a dry run: that shows the changes folder by folder (`l` lists
+   every one) and then asks before changing anything.
 
 The run itself is exactly the command-line run. It does the same checks, shows the same progress
 and gives the same verdict, and the command is printed so you can repeat it by hand or from cron.
@@ -279,6 +280,7 @@ code at all.
 | `▲ SYNCED WITH WARNINGS — N file(s) changed while being copied` | Something was writing to the source mid-run. Run again. | 3 |
 | `✖ NOT SYNCED — N error(s)` | Everything else was synced; the listed files were not. | 2 |
 | `✖ Refusing: …` | A safety rail stopped it before doing anything (e.g. source drive not mounted, or the folders look swapped). | 1 |
+| `✖ STOPPED — NOT SYNCED` | The source or destination drive disappeared mid-run. Reconnect it and run again. | 2 |
 | `✖ INTERRUPTED` | Ctrl-C. Completed files are complete; the next run picks up the rest. | 130 |
 
 While it runs you see the phase, a progress bar, throughput, ETA, the files each worker is on, and
@@ -369,6 +371,8 @@ Honest limits:
    a `stat` per entry — falling back to `readdir` + `fstatat` on any filesystem that will not
    supply everything. Symlinks are never followed. Measured on a 491,827-item volume: **16.2s
    before this work, 5.6s after (2.9x)**, producing a byte-identical tree.
+   Version 0.8.0 also stopped converting every path name several times over: a whole no-op run on a
+   127,000-item tree went from 2.7 s to 1.7 s (old and new measured in turn on the same machine).
 2. **Plan** — a pure diff producing ordered actions: removals for type changes (file↔dir↔symlink),
    `mkdir`s, file work, deletions (children before parents), directory metadata (deepest first).
    Big files are scheduled first so all workers stay busy to the end.
@@ -392,6 +396,8 @@ Honest limits:
 
 Names are matched the way the volume matches them: on case-insensitive APFS/HFS+ (the default),
 `Readme.md` and `README.MD` are the same file, so no phantom copy/delete pairs.
+If a case-sensitive source really holds both, such a volume can keep only one: the other is reported
+as an error and the verdict is NOT SYNCED, never a silent loss.
 
 ## Safety rails
 
@@ -406,10 +412,18 @@ Names are matched the way the volume matches them: on case-insensitive APFS/HFS+
   the classic "source disk wasn't mounted, backup got wiped" accident cannot happen by default.
 * `--delete` is also refused when the source scan had errors, since "missing from the source"
   cannot be trusted then.
+* A drive that is disconnected during the scan or the copy stops the run with one clear error. Its
+  files are never taken for deleted ones.
+* If the copy needs more space than the destination has free, you are told before it starts (and
+  asked, in a terminal). It is an estimate, so it does not refuse.
+* A folder that is deleted from the backup takes its leftover `.DS_Store` with it. If it holds items
+  *you* excluded, it stays, and the summary says so.
+* Questions ignore keys typed before they appeared, ring the bell, and Ctrl-C works at each of them.
+* The Mac does not go to sleep by itself while a run is in progress.
 * Source inside destination → refused. Destination inside source → excluded from the scan.
 * Errors (unreadable files, permission denied…) never abort the run; everything else is synced,
   every error is listed, the verdict is **NOT SYNCED** and the exit code is 2.
-* Ctrl-C finishes the current chunk, removes temp files, and reports what was completed.
+* Ctrl-C shows "Stopping…", finishes the current chunk, removes temp files, and reports what was completed.
 * Sockets, FIFOs and device nodes are reported as skipped, never copied.
 
 ## Exclusions
@@ -493,20 +507,21 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 
 ## Testing
 
-* `swift test` — 114 unit tests: the scanner (the bulk and portable read paths, and serial vs
+* `swift test` — 127 unit tests: the scanner (the bulk and portable read paths, and serial vs
   parallel at 2/4/8/16 workers, must produce byte-identical trees — this is what lets the scan be
   made faster without changing a single copy decision), the planner (case folding, mtime windows, type conflicts,
   delete ordering, flag masking, ignore rules), the two-pass copy (verification failure removes
   the copy, scanned mtime is stamped even if the source changed, cancellation leaves no temp files)
   and the executor on real temporary trees (deletion question asked only after copying, decline
-  keeps items, approval deletes children first). Also tested: the run history (capped, damaged
+  keeps items, approval deletes children first, locked and read-only items, a drive
+  disappearing mid-run). Also tested: the run history (capped, damaged
   file tolerated), every suggestion rule of the interactive mode, and in the `isyncTests` target
   its key decoding, layout and generated command lines, which parse back to the same options,
   and whole wizard walks driven by scripted keys (choosing, looking inside, filtering, dragged
   paths, the folder list while typing a path, warnings kept in a small window).
 * `swift test --filter ScanPerformanceTests` — prints the scan speedup over the original
   implementation and fails if it ever regresses below 1.5x.
-* `scripts/smoke-test.sh` — 82 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
+* `scripts/smoke-test.sh` — 87 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
   symlinks (relative, dangling, retargeted), unicode names, empty files/dirs, FIFOs, immutable
   files, same-size edits, touch-only changes, type changes in both directions, extraneous items with
   and without `--delete`, silent-corruption detection in audit mode, unreadable files, every

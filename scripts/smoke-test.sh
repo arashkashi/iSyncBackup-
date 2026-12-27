@@ -256,6 +256,10 @@ if hdiutil create -size 20m -fs "Case-sensitive APFS" -volname isyncCS -type SPA
   hdiutil detach "$WORK/cs-mnt" -quiet || hdiutil detach "$WORK/cs-mnt" -force -quiet
 fi
 
+mkdir "$WORK/huge"; dd if=/dev/zero of="$WORK/huge/sparse" bs=1 count=0 seek=900000000000000 2>/dev/null
+out="$(run -n "$WORK/huge" "$WORK/huge-bak")"; rc=$?
+check "too little free space is announced"       '[ $rc -eq 0 ] && echo "$out" | grep -q "Space .*needs about 900 TB"'
+
 echo
 echo "=== $PASS passed, $FAIL failed ==="
 if [ $FAIL -eq 0 ]; then rm -rf "$WORK"; else echo "fixtures kept at $WORK"; fi
