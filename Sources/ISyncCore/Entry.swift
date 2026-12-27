@@ -91,9 +91,8 @@ public final class Tree {
     public let foldKeys: Bool
     public let fsType: String
     public let rootDev: dev_t
-    /// Inode of the root (0: unknown). With `rootDev`, tells the scanned folder from the empty
-    /// mount point an unplugged drive leaves behind.
-    public internal(set) var rootIno: ino_t = 0
+    /// The root existed when it was scanned (false for trees built by hand, e.g. in tests).
+    var rootSeen = false
     /// Keyed by `key(relPath)`. Written by Scanner under its merge lock.
     public internal(set) var entries: [String: Entry] = [:]
     public var errors: [SyncError] = []
@@ -162,9 +161,11 @@ public final class Tree {
 
     /// Whether the scanned root is still the same folder. False when its drive was disconnected.
     public var rootIsPresent: Bool {
-        guard rootIno != 0 else { return true }
+        guard rootSeen else { return true }
+        // The device tells a drive from the empty mount point it leaves behind. The inode is not
+        // compared: not every filesystem (FAT, network shares) keeps it stable.
         var st = stat()
-        return lstat(root, &st) == 0 && st.st_dev == rootDev && st.st_ino == rootIno
+        return lstat(root, &st) == 0 && st.st_dev == rootDev
     }
 
     public var count: Int { entries.count }

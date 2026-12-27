@@ -219,15 +219,18 @@ public enum FileOps {
         return st.st_flags
     }
 
-    /// Makes a locked or read-only folder writable for its owner. Returns false if it already was
-    /// (so the failure has another cause) or cannot be changed. The caller must see to it that the
-    /// folder's real permissions are applied again afterwards.
+    private static let openingFolder = NSLock()
+
+    /// Makes a locked or read-only folder writable for its owner. Returns whether it is writable now,
+    /// also when another worker that failed at the same moment got here first. The caller must see
+    /// to it that the folder's real permissions are applied again afterwards.
     static func makeWritable(directory path: String) -> Bool {
+        openingFolder.lock(); defer { openingFolder.unlock() }
         var st = stat()
         guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return false }
-        let wasLocked = unlock(path) != nil
+        unlock(path)
         let mode = st.st_mode & 0o7777
-        if mode & 0o700 == 0o700 { return wasLocked }
+        if mode & 0o700 == 0o700 { return true }
         return chmod(path, mode | 0o700) == 0
     }
 

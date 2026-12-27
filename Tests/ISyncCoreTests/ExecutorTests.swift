@@ -239,4 +239,31 @@ final class ExecutorTests: XCTestCase {
             rename(moved, path)
         }
     }
+
+    func testManyWorkersOpeningTheSameReadOnlyFolderDoNotTripOverEachOther() {
+        for round in 0..<6 {
+            let name = "/shared\(round)", locked = round % 2 == 1
+            defer { for r in [src, dst] { lchflags(r + name, 0); chmod(r + name, 0o755) } }
+            for r in [src, dst] { try? FileManager.default.createDirectory(atPath: r + name, withIntermediateDirectories: true) }
+            for i in 0..<300 { FileManager.default.createFile(atPath: "\(src)\(name)/f\(i)", contents: Data("x".utf8)) }
+            for r in [src, dst] { if locked { lchflags(r + name, UInt32(UF_IMMUTABLE)) } else { chmod(r + name, 0o555) } }
+            let (p, s, d) = makePlan()
+            let (snap, _) = run(p, s, d) { $0.jobs = 8; $0.fsync = false }
+            XCTAssertEqual(snap.errors.count, 0, "round \(round): \(snap.errors.first?.description ?? "")")
+            XCTAssertEqual(snap.verified, 300)
+        }
+    }
+
+    func testDestinationDisappearingWhileDeletingIsNotASuccess() {
+        for i in 0..<10 { write(dst + "/extra\(i)", "x") }
+        let (p, s, d) = makePlan()
+        let moved = dst + "-unplugged"
+        defer { rename(moved, dst) }
+        let (snap, ok) = run(p, s, d) { o in
+            var n = 0
+            o.onAction = { _, _ in n += 1; if n == 3 { rename(self.dst, moved) } }
+        }
+        XCTAssertFalse(ok, "unlink of a missing file counts as done, so only a final look notices")
+        XCTAssertNotNil(snap.stoppedBecause)
+    }
 }

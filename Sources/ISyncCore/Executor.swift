@@ -113,6 +113,9 @@ public final class Executor {
                 stats.error(SyncError(path: destination.root, op: "flush", message: "\(error)"))
             }
         }
+        // Deleting what is already gone counts as done, so without a last look a destination that
+        // disappeared while deleting would pass for synced.
+        stopIfDriveIsGone()
         return !stopping
     }
 
