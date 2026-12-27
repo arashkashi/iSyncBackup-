@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum Phase: String, Codable {
     case idle, scanning, planning, confirming, removingConflicts, creatingDirectories,
@@ -7,11 +8,10 @@ public enum Phase: String, Codable {
 
 /// Cooperative cancellation flag (set from a SIGINT handler, polled by workers).
 public final class Cancellation {
-    private let lock = NSLock()
-    private var flag = false
+    private let flag = OSAllocatedUnfairLock(initialState: false)
     public init() {}
-    public var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return flag }
-    public func cancel() { lock.lock(); flag = true; lock.unlock() }
+    public var isCancelled: Bool { flag.withLock { $0 } }
+    public func cancel() { flag.withLock { $0 = true } }
 }
 
 /// Counters shared between worker threads and the UI thread. Every access goes through one lock;
@@ -61,9 +61,14 @@ public final class Stats {
         /// What each worker is doing right now, keyed by worker index.
         public var current: [Int: String] = [:]
         public var startedAt = Date()
+        /// Time spent waiting for the user's answer; not part of the run.
+        public var waited: Double = 0
+        public var elapsed: Double { max(0, Date().timeIntervalSince(startedAt) - waited) }
     }
 
-    private let lock = NSLock()
+    /// Held for a few instructions at a time by many workers, which is what this lock is made for;
+    /// NSLock put waiting workers to sleep in the kernel.
+    private let lock = OSAllocatedUnfairLock()
     private var s = Snapshot()
 
     public init() {}

@@ -94,6 +94,10 @@ public struct Plan {
     public var bytesToCopy: Int64 {
         fileActions.reduce(0) { $0 + ($1.kind == .copy ? ($1.src?.size ?? 0) : 0) }
     }
+    /// How much bigger the copied files make the destination (deletions not counted).
+    public var bytesAdded: Int64 {
+        fileActions.reduce(0) { $0 + ($1.kind == .copy ? ($1.src?.size ?? 0) - ($1.dst?.size ?? 0) : 0) }
+    }
     public var totalActions: Int {
         preDeletes.count + mkdirs.count + fileActions.count + postDeletes.count + dirMeta.count
     }
@@ -116,18 +120,18 @@ public enum Planner {
     }
 
     public static func plan(source: Tree, destination dst: Tree, options: PlanOptions) -> Plan {
+        precondition(source.foldKeys == dst.foldKeys, "both trees must fold names the same way")
         var plan = Plan()
         // Destination keys we have accounted for; whatever is left over is extraneous.
         var handled = Set<String>()
         // Directories whose contents will change, so their mtime must be re-applied afterwards.
         var dirtyDirs = Set<String>()
 
-        func parentKey(_ relPath: String) -> String? {
-            guard let slash = relPath.lastIndex(of: "/") else { return nil }
-            return dst.key(String(relPath[..<slash]))
-        }
-        func markDirty(_ relPath: String) {
-            if let p = parentKey(relPath) { dirtyDirs.insert(p) }
+        // Both trees fold their keys the same way, so the scanned key serves for every lookup;
+        // folding each path again was most of the planning time.
+        func markDirty(_ key: String) {
+            guard let slash = key.utf8.lastIndex(of: UInt8(ascii: "/")) else { return }
+            dirtyDirs.insert(String(key[..<slash]))
         }
         /// Remove a destination item that is in the way, including everything under it.
         func removeConflicting(_ d: Entry) {
@@ -141,14 +145,15 @@ public enum Planner {
             }
             plan.preDeletes.append(Action(kind: .delete, relPath: d.relPath, src: nil, dst: d,
                                           reason: "type changed to \(source[d.relPath]?.kind.rawValue ?? "?")"))
-            markDirty(d.relPath)
+            markDirty(dst.key(d.relPath))
         }
 
-        let sourceEntries = source.entries.values.sorted { $0.relPath < $1.relPath }
+        let sourceEntries = source.entries.map { (key: $0.key, entry: $0.value) }.sorted { $0.entry.relPath < $1.entry.relPath }
 
-        for s in sourceEntries {
-            let d = dst[s.relPath]
-            if d != nil { handled.insert(dst.key(s.relPath)) }
+        handled.reserveCapacity(dst.entries.count)
+        for (key, s) in sourceEntries {
+            let d = dst.entries[key]
+            if d != nil { handled.insert(key) }
 
             switch s.kind {
             case .other:
@@ -161,33 +166,33 @@ public enum Planner {
                 }
                 if let d = d { removeConflicting(d) }
                 plan.mkdirs.append(Action(kind: .mkdir, relPath: s.relPath, src: s, dst: d, reason: d == nil ? "new" : "replaced"))
-                markDirty(s.relPath)
+                markDirty(key)
 
             case .file:
                 guard let d = d else {
                     plan.fileActions.append(Action(kind: .copy, relPath: s.relPath, src: s, dst: nil, reason: "new"))
-                    markDirty(s.relPath)
+                    markDirty(key)
                     continue
                 }
                 if d.kind != .file {
                     removeConflicting(d)
                     plan.fileActions.append(Action(kind: .copy, relPath: s.relPath, src: s, dst: nil, reason: "replaced \(d.kind.rawValue)"))
-                    markDirty(s.relPath)
+                    markDirty(key)
                     continue
                 }
                 if s.size != d.size {
                     plan.fileActions.append(Action(kind: .copy, relPath: s.relPath, src: s, dst: d, reason: "size changed"))
-                    markDirty(s.relPath)
+                    markDirty(key)
                     continue
                 }
                 if options.compare == .hash {
                     plan.fileActions.append(Action(kind: .hashCompare, relPath: s.relPath, src: s, dst: d, reason: "audit"))
-                    markDirty(s.relPath)
+                    markDirty(key)
                     continue
                 }
                 if !mtimeClose(s.mtime, d.mtime, window: options.mtimeWindow) {
                     plan.fileActions.append(Action(kind: .hashCompare, relPath: s.relPath, src: s, dst: d, reason: "mtime changed"))
-                    markDirty(s.relPath)
+                    markDirty(key)
                     continue
                 }
                 if !metaEqual(s, d, comparePermissions: options.comparePermissions) {
@@ -205,16 +210,16 @@ public enum Planner {
                             continue
                         }
                         plan.fileActions.append(Action(kind: .symlink, relPath: s.relPath, src: s, dst: d, reason: "target changed"))
-                        markDirty(s.relPath)
+                        markDirty(key)
                         continue
                     }
                     removeConflicting(d)
                     plan.fileActions.append(Action(kind: .symlink, relPath: s.relPath, src: s, dst: nil, reason: "replaced \(d.kind.rawValue)"))
-                    markDirty(s.relPath)
+                    markDirty(key)
                     continue
                 }
                 plan.fileActions.append(Action(kind: .symlink, relPath: s.relPath, src: s, dst: nil, reason: "new"))
-                markDirty(s.relPath)
+                markDirty(key)
             }
         }
 
@@ -222,7 +227,7 @@ public enum Planner {
         for (key, d) in dst.entries where !handled.contains(key) {
             if options.deleteExtraneous {
                 plan.postDeletes.append(Action(kind: .delete, relPath: d.relPath, src: nil, dst: d, reason: "not in source"))
-                markDirty(d.relPath)
+                markDirty(key)
             } else {
                 plan.extraneous += 1
                 plan.extraneousBytes += d.size
@@ -230,10 +235,10 @@ public enum Planner {
         }
 
         // Directory metadata: new dirs, dirs whose contents we touch, dirs whose own metadata differs.
-        for s in sourceEntries where s.kind == .directory {
-            let d = dst[s.relPath]
+        for (key, s) in sourceEntries where s.kind == .directory {
+            let d = dst.entries[key]
             let isNew = d == nil || d!.kind != .directory
-            let dirty = dirtyDirs.contains(dst.key(s.relPath))
+            let dirty = dirtyDirs.contains(key)
             var differs = false
             if let d = d, d.kind == .directory {
                 differs = !mtimeClose(s.mtime, d.mtime, window: options.mtimeWindow)

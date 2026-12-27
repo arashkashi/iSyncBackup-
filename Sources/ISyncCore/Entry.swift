@@ -57,8 +57,8 @@ public struct Entry: Equatable {
     }
 
     public var name: String {
-        if let slash = relPath.lastIndex(of: "/") { return String(relPath[relPath.index(after: slash)...]) }
-        return relPath
+        guard let slash = relPath.utf8.lastIndex(of: UInt8(ascii: "/")) else { return relPath }
+        return String(relPath[relPath.utf8.index(after: slash)...])
     }
 }
 
@@ -109,7 +109,30 @@ public final class Tree {
 
     /// Case-insensitive filesystems (the macOS default) treat "Foo" and "foo" as one file.
     /// APFS compares names case-folded and normalization-insensitive; this approximates that.
+    ///
+    /// Called for every scanned item, so plain ASCII (nearly every path) skips the Unicode work:
+    /// it has no decomposition, and lowercasing it is a byte operation.
     public static func fold(_ relPath: String) -> String {
+        var path = relPath
+        let ascii: (plain: Bool, upper: Bool) = path.withUTF8 { bytes in
+            var all: UInt8 = 0
+            var upper = false
+            for b in bytes { all |= b; if b &- 65 < 26 { upper = true } }
+            return (all < 0x80, upper)
+        }
+        if ascii.plain {
+            if !ascii.upper { return relPath }
+            return path.withUTF8 { bytes in
+                String(unsafeUninitializedCapacity: bytes.count) { out in
+                    for (i, b) in bytes.enumerated() { out[i] = b &- 65 < 26 ? b | 0x20 : b }
+                    return bytes.count
+                }
+            }
+        }
+        return foldUnicode(relPath)
+    }
+
+    static func foldUnicode(_ relPath: String) -> String {
         relPath.decomposedStringWithCanonicalMapping.lowercased()
     }
 

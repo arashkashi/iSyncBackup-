@@ -184,4 +184,11 @@ final class PlannerTests: XCTestCase {
         r.add("   ")
         XCTAssertEqual(r.count, 5)
     }
+
+    func testFastFoldingAgreesWithFullUnicodeFolding() {
+        let names = ["", "plain/path.txt", "UPPER/MiXeD_09-~@[`{Z", "Ünïcödé/É", "e\u{301}/E\u{301}", "فایل/پوشه‌ها", "ΣΑΣ/ς", "İstanbul", "🙂/A", "ﬁ/Å/Å", "K"]
+        for n in names { XCTAssertEqual(Tree.fold(n), Tree.foldUnicode(n), n) }
+        for b in UInt8(0)..<128 { let c = "a" + String(UnicodeScalar(b)) + "Z"; XCTAssertEqual(Array(Tree.fold(c).utf8), Array(Tree.foldUnicode(c).utf8)) }
+        XCTAssertEqual(Tree.fold("É"), Tree.fold("e\u{301}"))
+    }
 }

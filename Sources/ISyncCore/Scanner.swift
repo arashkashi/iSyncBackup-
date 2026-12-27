@@ -79,7 +79,8 @@ public final class Scanner {
         let rel = parentRel.isEmpty ? name : parentRel + "/" + name
         let abs = absPath == "/" ? "/" + name : absPath + "/" + name
 
-        if options.skipRelPaths.contains(tree.key(rel)) { batch.excluded += 1; return }
+        let key = tree.key(rel)
+        if !options.skipRelPaths.isEmpty, options.skipRelPaths.contains(key) { batch.excluded += 1; return }
         if options.excludes.matches(relPath: rel, name: name, isDirectory: kind == .directory) {
             batch.excluded += 1
             return
@@ -99,7 +100,7 @@ public final class Scanner {
             linkTarget = String(cString: buf)
         }
 
-        batch.entries.append((tree.key(rel),
+        batch.entries.append((key,
                               Entry(relPath: rel, kind: kind, size: size, mtime: mtime, mode: mode,
                                     flags: flags, dev: dev, ino: ino, nlink: nlink, linkTarget: linkTarget)))
         batch.scanned += 1

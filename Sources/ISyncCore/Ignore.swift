@@ -31,6 +31,8 @@ public struct IgnoreRules {
         let pattern: String
         let fullPath: Bool
         let dirOnly: Bool
+        /// No wildcard: a plain comparison decides, much cheaper than fnmatch for every item.
+        let literal: Bool
     }
 
     private var rules: [Rule] = []
@@ -46,7 +48,8 @@ public struct IgnoreRules {
         if p.hasSuffix("/") { dirOnly = true; p.removeLast() }
         if p.hasPrefix("/") { p.removeFirst() }
         guard !p.isEmpty else { return }
-        rules.append(Rule(pattern: p, fullPath: p.contains("/"), dirOnly: dirOnly))
+        rules.append(Rule(pattern: p, fullPath: p.contains("/"), dirOnly: dirOnly,
+                          literal: p.utf8.allSatisfy { $0 < 0x80 } && !p.contains(where: { "*?[\\".contains($0) })))
     }
 
     public mutating func add(contentsOf patterns: [String]) {
@@ -68,7 +71,7 @@ public struct IgnoreRules {
         for r in rules {
             if r.dirOnly && !isDirectory { continue }
             let subject = r.fullPath ? relPath : name
-            if fnmatch(r.pattern, subject, 0) == 0 { return true }
+            if r.literal ? r.pattern == subject : fnmatch(r.pattern, subject, 0) == 0 { return true }
         }
         return false
     }

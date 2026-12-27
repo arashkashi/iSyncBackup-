@@ -100,7 +100,8 @@ public enum Advisor {
     /// Fraction of the source's top-level names the destination must already have to count as an
     /// earlier backup of it.
     public static let backupLikeOverlap = 0.5
-    static let limitedFilesystems: Set<String> = ["msdos", "exfat", "ntfs", "smbfs", "cifs", "nfs", "webdav", "fusefs", "lifs"]
+    /// Filesystems that cannot hold POSIX permissions, BSD flags or fine-grained mtimes.
+    public static let limitedFilesystems: Set<String> = ["msdos", "exfat", "ntfs", "smbfs", "cifs", "nfs", "webdav", "fusefs", "lifs"]
 
     public static func suggest(source: FolderProbe, destination: FolderProbe, history: [RunRecord], now: Date = Date()) -> Suggestion {
         var s = Suggestion()

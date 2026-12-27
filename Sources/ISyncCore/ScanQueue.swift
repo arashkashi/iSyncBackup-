@@ -30,6 +30,7 @@ final class DirectoryQueue {
     /// Directories claimed by a worker but not yet finished.
     private var active = 0
     private var aborted = false
+    private var waiting = 0
 
     init(root: (abs: String, rel: String)) {
         pending = [root]
@@ -51,7 +52,9 @@ final class DirectoryQueue {
                 cond.broadcast()
                 return nil
             }
+            waiting += 1
             cond.wait()
+            waiting -= 1
         }
     }
 
@@ -61,7 +64,11 @@ final class DirectoryQueue {
         cond.lock()
         pending.append(contentsOf: subdirs)
         active -= 1
-        cond.broadcast()
+        // Wake only the workers there is something for (this one takes the next directory itself),
+        // or all of them when the tree is exhausted. Waking everybody after every directory cost
+        // more than reading a small one.
+        if pending.isEmpty && active == 0 { cond.broadcast() }
+        else { for _ in 0..<min(waiting, max(0, pending.count - 1)) { cond.signal() } }
         cond.unlock()
     }
 

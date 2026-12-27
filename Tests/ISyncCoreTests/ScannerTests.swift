@@ -215,4 +215,12 @@ final class ScannerTests: XCTestCase {
         XCTAssertFalse(tree.rootIsPresent)
         XCTAssertTrue(tree.errors.contains { $0.message.contains("disappeared") })
     }
+
+    func testPlainPatternsMatchLikeGlobs() {
+        for (p, name, hit) in [(".DS_Store", ".DS_Store", true), (".DS_Store", "x.DS_Store", false), ("a", "A", false),
+                               ("a?c", "abc", true), ("[ab]", "b", true), ("a\\*", "a*", true), ("a\\*", "ab", false)] {
+            XCTAssertEqual(IgnoreRules(patterns: [p]).matches(relPath: "d/" + name, name: name, isDirectory: false), hit, "\(p) vs \(name)")
+        }
+        XCTAssertTrue(IgnoreRules(patterns: ["/d/x"]).matches(relPath: "d/x", name: "x", isDirectory: false))
+    }
 }
