@@ -6,7 +6,7 @@ from the destination and SHA-256-checked before the tool says SYNCED.** A modern
 `rsync -a` on macOS — preserves Finder tags, extended attributes, resource forks, permissions and
 nanosecond timestamps on APFS — built in Swift with zero dependencies.
 
-![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-114%20unit%20%2B%2082%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-136%20unit%20%2B%20101%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -164,7 +164,7 @@ isync --delete ~/Documents /Volumes/BackupDrive/Documents
     Misc/notes-draft.txt               14 KB
   You will be asked whether to delete them once copying and verification are done.
   …
-  Delete them?  [y] yes   [n] no — keep them   [l] list every path  (default n):
+  Delete them from the destination?  [y] yes   [n] no — keep them   [l] list every path  (default n):
 ```
 
 You can walk away during the copy. `n` (or just Enter) keeps the items and the run still completes.
@@ -262,6 +262,8 @@ isync -q --delete --yes --report ~/backup-report.json /Volumes/Archive /Volumes/
 ```
 
 `--report` writes a JSON file with every count, every error and the verdict — the auditable record.
+A run that was refused or interrupted before copying replaces it too: the verdict then says NOT SYNCED
+and why. (Only a mistyped command line leaves the file as it was, so check the exit code first.)
 
 ### Get a second opinion, without trusting isync
 
@@ -269,8 +271,9 @@ isync -q --delete --yes --report ~/backup-report.json /Volumes/Archive /Volumes/
 scripts/verify-independent.sh SRC DST --hash
 ```
 
-Audits a mirror using only `find`, `stat`, `readlink`, `xattr`, `shasum` and `diff` — no isync
-code at all.
+Audits a mirror using only `find`, `stat`, `xattr`, `shasum` and `diff` — no isync code at all.
+It says IDENTICAL only if it could read everything on both sides; whatever it could not read is listed.
+Items you excluded yourself show up as differences, because it only knows the default exclusions.
 
 ## Reading the result
 
@@ -278,7 +281,7 @@ code at all.
 |---|---|---|
 | `✔ SYNCED — … (all copies verified by SHA-256; …)` | Done. The parenthesis states exactly what was checked. | 0 |
 | `● DRY RUN — N action(s) would be performed` | Nothing was touched. | 0 |
-| `▲ SYNCED WITH WARNINGS — N file(s) changed while being copied` | Something was writing to the source mid-run. Run again. | 3 |
+| `▲ SYNCED WITH WARNINGS — N item(s) changed or disappeared in the source during the run` | Something was writing to the source mid-run. Run again. | 3 |
 | `✖ NOT SYNCED — N error(s)` | Everything else was synced; the listed files were not. | 2 |
 | `✖ Refusing: …` | A safety rail stopped it before doing anything (e.g. source drive not mounted, or the folders look swapped). | 1 |
 | `✖ STOPPED — NOT SYNCED` | The source or destination drive disappeared mid-run. Reconnect it and run again. | 2 |
@@ -526,12 +529,13 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
   paths, the folder list while typing a path, warnings kept in a small window).
 * `swift test --filter ScanPerformanceTests` — prints the scan speedup over the original
   implementation and fails if it ever regresses below 1.5x.
-* `scripts/smoke-test.sh` — 92 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
+* `scripts/smoke-test.sh` — 101 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
   symlinks (relative, dangling, retargeted), unicode names, empty files/dirs, FIFOs, immutable
   files, same-size edits, touch-only changes, type changes in both directions, extraneous items with
   and without `--delete`, silent-corruption detection in audit mode, unreadable files, every
   safety refusal, destination-inside-source with `--delete`, `.isyncignore`, the run history
-  entry, and that no arguments without a terminal stays a usage error.
+  entry, the report of a refused run, the independent verifier (what it must find, and what it must
+  not claim), and that no arguments without a terminal stays a usage error.
 
 `make test` and `make smoke` run them.
 

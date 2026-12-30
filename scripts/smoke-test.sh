@@ -4,8 +4,8 @@
 set -u
 cd "$(dirname "$0")/.."
 
-ISYNC="${ISYNC:-$(swift build -c release --show-bin-path 2>/dev/null)/isync}"
-if [ ! -x "$ISYNC" ]; then swift build -c release >/dev/null || exit 1; ISYNC="$(swift build -c release --show-bin-path)/isync"; fi
+# Always build (a moment when nothing changed), or an edited source is "tested" with the old binary.
+if [ -z "${ISYNC:-}" ]; then swift build -c release >/dev/null || exit 1; ISYNC="$(swift build -c release --show-bin-path)/isync"; fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/isync-test.XXXXXX")"
 SRC="$WORK/src"; DST="$WORK/dst"
@@ -282,6 +282,34 @@ fi
 touch "$WORK/log/$(printf 'x\033[2J\nSYNCED')"
 out="$(run -n "$WORK/log" "$WORK/log-bak")"
 check "control characters in names are made visible" 'echo "$out" | grep -q "x␛\[2J␊SYNCED"'
+
+echo
+echo "13) a refused run replaces the old report; the independent verifier proves what it says"
+mkdir "$WORK/rs"; echo x > "$WORK/rs/f"
+run --report "$WORK/r13.json" "$WORK/rs" "$WORK/rs-bak" >/dev/null; mv "$WORK/rs" "$WORK/rs-away"
+run -q --report "$WORK/r13.json" "$WORK/rs" "$WORK/rs-bak" >/dev/null; rc=$?
+check "no old SYNCED report after a refusal"     '[ $rc -eq 1 ] && grep -q "\"verdict\" : \"NOT SYNCED.*not an existing directory" "$WORK/r13.json" && grep -q "\"exitCode\" : 1" "$WORK/r13.json"'
+verify() { scripts/verify-independent.sh "$@" 2>&1; }
+# The verifier must fail, and for this reason and no other.
+finds() { local out; out="$(verify "$V" "$V-bak" --hash)"; [ $? -eq 1 ] && echo "$out" | grep -q "✖ $1" && [ "$(echo "$out" | grep -c "^  ✖")" -eq "${2:-1}" ]; }
+V="$WORK/ver"; mkdir -p "$V/dir" "$V/.PKInstallSandboxManager"; echo one > "$V/a|b|c"
+mkdir "$WORK/inj"; ln -s t "$WORK/inj/x\$(touch INJECTED)"
+D="$V/$(printf 'd%.0s' $(seq 1 200))/$(printf 'e%.0s' $(seq 1 200))"; mkdir -p "$D"; ln -s here "$D/link"
+xattr -w com.example.tag purple "$V/a|b|c"
+run "$V" "$V-bak" >/dev/null
+check "verifier: a mirror is identical"          'out="$(verify "$V" "$V-bak" --hash)" && echo "$out" | grep -q "✔ IDENTICAL"'
+check "verifier: names are never run as commands" 'verify "$WORK/inj" "$WORK/inj" | grep -q "✔ IDENTICAL" && [ ! -e "$WORK/inj/INJECTED" ]'
+check "verifier: missing folders are no match"   'verify "$WORK/no1" "$WORK/no2" --hash | grep -q "not a folder"'
+check "verifier: a mistyped option is refused"   'verify "$V" "$V-bak" --hsah | grep -q "^usage"'
+xattr -w com.example.tag green "$V-bak/a|b|c"
+check "verifier: a changed tag is found"         'finds "extended attributes"'
+xattr -w com.example.tag purple "$V-bak/a|b|c"; ln -sfn there "$V-bak/${D#"$V/"}/link"
+check "verifier: a changed link with a long path is found" 'finds "symlink targets"'
+ln -sfn here "$V-bak/${D#"$V/"}/link"; echo longer > "$V-bak/a|b|c"
+check "verifier: a size change is found"         'finds "paths+size+mode" 2'
+echo one > "$V-bak/a|b|c"; echo 1 > "$V/dir/f"; echo 2 > "$V-bak/dir/f"; chmod 000 "$V/dir" "$V-bak/dir"
+check "verifier: an unreadable folder is not identical" 'finds "could not read"'
+chmod 755 "$V/dir" "$V-bak/dir"
 
 echo
 echo "=== $PASS passed, $FAIL failed ==="
