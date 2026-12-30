@@ -348,7 +348,7 @@ The final line of every run is a verdict. Its wording states exactly what was ch
 | Mode | How a file on both sides is judged unchanged | What is proven when the run says SYNCED |
 |---|---|---|
 | `--compare quick` (default) | same size **and** identical mtime (nanosecond-exact on APFS→APFS) **and** same permissions/flags. If only the mtime differs, both sides are SHA-256 hashed before deciding. | Every file that was copied was **re-read from the destination disk** (page cache bypassed) and its SHA-256 matched what was read from the source. Files judged unchanged were **not** read — that judgement rests on size+mtime. |
-| `--compare hash` | SHA-256 of both sides, always. | Every file on both sides was read and compared. This is the audit mode. |
+| `--compare hash` | SHA-256 of both sides, always. | Every file on both sides was read and compared, and so were extended attributes (Finder tags, resource forks) and ACLs of files and folders. This is the audit mode. |
 | `--no-verify` | as quick | Copies were not re-read. Fastest; use when the destination is a trustworthy local disk and speed matters more. |
 
 Honest limits:
@@ -357,6 +357,9 @@ Honest limits:
   identical (a deliberately back-dated write, or bit rot on the *destination*) is invisible to it —
   the same is true of `rsync`, Time Machine and every other incremental tool. Run `--compare hash`
   periodically to catch it.
+* **Quick mode does not see a change that touches only tags, extended attributes or ACLs**, because
+  those leave size and mtime alone. They are copied with the file when it is copied; to bring over
+  a tag added later, run `--compare hash`.
 * **Verification proves the copy reached the drive**, not that the drive will still return it in
   five years. For that, keep more than one backup.
 * **Read-back bypasses the OS page cache** (`F_NOCACHE`), so it reads what the filesystem stored,
@@ -469,7 +472,8 @@ of a 60,000-file tree takes about a second and a half.
 
 ### Does it preserve Finder tags, extended attributes, resource forks, ACLs and permissions?
 
-Yes, always, via `copyfile(3)` — the same mechanism Finder uses. Modification times are preserved
+Yes, for everything it copies, via `copyfile(3)` — the same mechanism Finder uses. A tag added to an
+already backed-up file is picked up by the next `--compare hash` run ([limits](#what-synced-means--the-trust-model)). Modification times are preserved
 to the nanosecond on APFS. Symlinks are copied as symlinks, never followed.
 
 ### Is `--delete` safe?
@@ -507,7 +511,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 
 ## Testing
 
-* `swift test` — 129 unit tests: the scanner (the bulk and portable read paths, and serial vs
+* `swift test` — 130 unit tests: the scanner (the bulk and portable read paths, and serial vs
   parallel at 2/4/8/16 workers, must produce byte-identical trees — this is what lets the scan be
   made faster without changing a single copy decision), the planner (case folding, mtime windows, type conflicts,
   delete ordering, flag masking, ignore rules), the two-pass copy (verification failure removes
