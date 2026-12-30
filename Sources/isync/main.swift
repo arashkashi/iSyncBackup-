@@ -470,7 +470,9 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
         term.log(term.yellow(term.bold("▲ " + verdict)))
     } else {
         let basis: String
-        if opts.compare == .hash {
+        if opts.compare == .hash && !opts.verify && s.filesCopied > 0 {
+            basis = "files on both sides were compared by SHA-256; copies were NOT verified (--no-verify)"
+        } else if opts.compare == .hash {
             basis = "every file was compared by SHA-256"
         } else if opts.verify {
             basis = "all copies verified by SHA-256; unchanged files matched by size+mtime"

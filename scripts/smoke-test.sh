@@ -260,6 +260,13 @@ mkdir "$WORK/huge"; dd if=/dev/zero of="$WORK/huge/sparse" bs=1 count=0 seek=900
 out="$(run -n "$WORK/huge" "$WORK/huge-bak")"; rc=$?
 check "too little free space is announced"       '[ $rc -eq 0 ] && echo "$out" | grep -q "Space .*needs about 900 TB"'
 
+mkdir -p "$WORK/anch/build" "$WORK/anch/proj/build"; touch "$WORK/anch/build/top" "$WORK/anch/proj/build/deep"
+out="$(run --exclude /build "$WORK/anch" "$WORK/anch-bak")"
+check "/build excludes only the top-level one"  '[ ! -e "$WORK/anch-bak/build" ] && [ -f "$WORK/anch-bak/proj/build/deep" ]'
+echo x > "$WORK/anch/new"
+out="$(run --compare hash --no-verify --exclude /build "$WORK/anch" "$WORK/anch-bak")"
+check "an audit does not claim unverified copies" 'echo "$out" | grep -q "copies were NOT verified"'
+
 echo
 echo "=== $PASS passed, $FAIL failed ==="
 if [ $FAIL -eq 0 ]; then rm -rf "$WORK"; else echo "fixtures kept at $WORK"; fi
