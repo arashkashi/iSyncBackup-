@@ -6,7 +6,7 @@ from the destination and SHA-256-checked before the tool says SYNCED.** A modern
 `rsync -a` on macOS — preserves Finder tags, extended attributes, resource forks, permissions and
 nanosecond timestamps on APFS — built in Swift with zero dependencies.
 
-![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-136%20unit%20%2B%20101%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-140%20unit%20%2B%20108%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -507,6 +507,14 @@ compared) so every run does not "fix" things they cannot store. It has been test
 APFS→APFS; treat other targets as supported-but-less-tested and run `--compare hash` after the
 first sync.
 
+exFAT and FAT cannot store Finder tags and other extended attributes, so macOS keeps those of `photo.jpg`
+in a file `._photo.jpg` beside it. isync treats that file as part of `photo.jpg`: it is not listed,
+not compared and never deleted on its own. If the source has an ordinary file with such a name *and*
+the item it is named after has attributes, the drive cannot hold both; the run then ends NOT SYNCED
+and names the file. Versions up to 0.8.0 removed these attributes with `--delete`; one run with
+`--compare hash` puts them back. `scripts/verify-independent.sh` does not know about these files and
+reports a correct exFAT backup as not proven.
+
 ### It is slow on my external hard drive — what should I do?
 
 See [First big copy onto a spinning hard drive](#first-big-copy-onto-a-spinning-hard-drive):
@@ -515,7 +523,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 
 ## Testing
 
-* `swift test` — 136 unit tests: the scanner (the bulk and portable read paths, and serial vs
+* `swift test` — 140 unit tests: the scanner (the bulk and portable read paths, and serial vs
   parallel at 2/4/8/16 workers, must produce byte-identical trees — this is what lets the scan be
   made faster without changing a single copy decision), the planner (case folding, mtime windows, type conflicts,
   delete ordering, flag masking, ignore rules), the two-pass copy (verification failure removes
@@ -529,7 +537,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
   paths, the folder list while typing a path, warnings kept in a small window).
 * `swift test --filter ScanPerformanceTests` — prints the scan speedup over the original
   implementation and fails if it ever regresses below 1.5x.
-* `scripts/smoke-test.sh` — 101 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
+* `scripts/smoke-test.sh` — 108 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
   symlinks (relative, dangling, retargeted), unicode names, empty files/dirs, FIFOs, immutable
   files, same-size edits, touch-only changes, type changes in both directions, extraneous items with
   and without `--delete`, silent-corruption detection in audit mode, unreadable files, every

@@ -58,6 +58,8 @@ public final class Scanner {
     public private(set) var bulkFailures = 0
     /// Replaceable so tests can make the fast path give up half way through a directory.
     var bulkList: (Int32, UnsafeMutableRawPointer) -> [RawEntry]? = BulkDirectory.list
+    /// Replaceable so tests need no exFAT volume.
+    var hasNativeAttributes: (String) -> Bool = Companions.hasNativeAttributes
     private let counter = ScanProgress()
     /// Entries a worker accumulates before merging into the shared tree. Bounds the extra memory
     /// to roughly jobs x this many entries.
@@ -169,6 +171,8 @@ public final class Scanner {
         if !tree.rootIsPresent {
             tree.errors.append(SyncError(path: root, op: "scan", message: "the folder disappeared during the scan (drive disconnected?)"))
         }
+        tree.nativeAttributes = hasNativeAttributes(root)
+        if !tree.nativeAttributes { tree.companions = Companions.find(in: tree) }
         progress?(counter.value, "")
         return tree
     }

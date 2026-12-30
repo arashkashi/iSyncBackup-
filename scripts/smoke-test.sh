@@ -256,6 +256,31 @@ if hdiutil create -size 20m -fs "Case-sensitive APFS" -volname isyncCS -type SPA
   hdiutil detach "$WORK/cs-mnt" -quiet || hdiutil detach "$WORK/cs-mnt" -force -quiet
 fi
 
+# exFAT keeps attributes in "._name" files: they belong to "name" and are not items of their own.
+if hdiutil create -size 20m -fs ExFAT -volname isyncEX "$WORK/ex" -quiet && mkdir "$WORK/ex-mnt" \
+   && hdiutil attach "$WORK/ex.dmg" -mountpoint "$WORK/ex-mnt" -nobrowse -quiet; then
+  X="$WORK/exs"; XB="$WORK/ex-mnt/bak"; mkdir -p "$X/dir" "$X/gone"; echo t > "$X/dir/f"; echo p > "$X/plain"; echo g > "$X/gone/f"; echo k > "$X/skip"
+  for i in dir dir/f gone gone/f skip; do xattr -w user.tag "$i" "$X/$i"; done
+  echo o > "$X/._orphan"; find "$X" -exec touch -t 202601010000 {} +
+  run "$X" "$XB" >/dev/null
+  out="$(DIRECTION= ISYNC_HISTORY=off run "$X" "$XB")"; rc=$?   # judged by the files alone
+  check "exFAT: attribute files are no sign of a swap" '[ $rc -eq 0 ] && echo "$out" | grep -q "already mirrors source"'
+  out="$(run --delete --yes --exclude skip "$X" "$XB")"; rc=$?
+  check "exFAT: --delete keeps the attributes"    '[ $rc -eq 0 ] && [ "$(xattr -p user.tag "$XB/dir/f")$(xattr -p user.tag "$XB/dir")$(xattr -p user.tag "$XB/skip")" = "dir/fdirskip" ]'
+  check "exFAT: attribute files are not extra items" '! echo "$out" | grep -qE "items deleted|only in the destination"'
+  rm -r "$X/gone" "$X/._orphan" "$X/dir"; echo now-a-file > "$X/dir"
+  out="$(run --delete --yes --force "$X" "$XB")"; rc=$?
+  check "exFAT: deleted and replaced items really go" '[ $rc -eq 0 ] && [ -f "$XB/dir" ] && [ "$(ls -A "$XB" | tr "\n" " ")" = "._skip dir plain skip " ]'
+  out="$(run "$XB" "$WORK/ex-back")"; rc=$?
+  check "exFAT as source: attributes, no attribute files" '[ $rc -eq 0 ] && [ "$(xattr -p user.tag "$WORK/ex-back/skip")" = skip ] && [ ! -e "$WORK/ex-back/._skip" ]'
+  out="$(run "$XB" "$WORK/ex-mnt/bak2")"; rc=$?
+  check "exFAT to exFAT"                          '[ $rc -eq 0 ] && [ "$(xattr -p user.tag "$WORK/ex-mnt/bak2/skip")" = skip ]'
+  mkdir "$WORK/exc"; echo f > "$WORK/exc/f"; xattr -w user.tag f "$WORK/exc/f"; echo mine > "$WORK/exc/._f"
+  run "$WORK/exc" "$WORK/ex-mnt/exc" >/dev/null; out="$(run "$WORK/exc" "$WORK/ex-mnt/exc")"; rc=$?
+  check "exFAT: a real ._f is never a false SYNCED" '[ $rc -eq 2 ] && [ "$(xattr -p user.tag "$WORK/ex-mnt/exc/f")" = f ] && echo "$out" | grep -q "destination volume needs this name"'
+  hdiutil detach "$WORK/ex-mnt" -quiet || hdiutil detach "$WORK/ex-mnt" -force -quiet
+fi
+
 mkdir "$WORK/huge"; dd if=/dev/zero of="$WORK/huge/sparse" bs=1 count=0 seek=900000000000000 2>/dev/null
 out="$(run -n "$WORK/huge" "$WORK/huge-bak")"; rc=$?
 check "too little free space is announced"       '[ $rc -eq 0 ] && echo "$out" | grep -q "Space .*needs about 900 TB"'

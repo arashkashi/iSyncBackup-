@@ -221,6 +221,9 @@ public enum FileOps {
         return aclText(a) == aclText(b)
     }
 
+    /// Whether an item has extended attributes of its own (unreadable ones count).
+    static func hasAttributes(_ path: String) -> Bool { attributeNames(path) != [] }
+
     private static func attributeNames(_ path: String) -> Set<String>? {
         let size = listxattr(path, nil, 0, XATTR_NOFOLLOW)
         if size == 0 { return [] }

@@ -235,6 +235,8 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         return fail(term, "\(tree.root) disappeared during the scan — was the drive disconnected? Nothing was changed.")
     }
 
+    Tree.settleCompanions(source: sourceTree, destination: destTree)
+
     // --- Plan ---------------------------------------------------------------------------------
     stats.setPhase(.planning)
     var planOptions = PlanOptions()

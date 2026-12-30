@@ -93,6 +93,10 @@ public final class Tree {
     public let rootDev: dev_t
     /// The root existed when it was scanned (false for trees built by hand, e.g. in tests).
     var rootSeen = false
+    /// Whether the volume stores extended attributes itself, and if not, the keys of the "._name"
+    /// files that hold them. Set by Scanner; see `Companions`.
+    var nativeAttributes = true
+    var companions = Set<String>()
     /// Keyed by `key(relPath)`. Written by Scanner under its merge lock.
     public internal(set) var entries: [String: Entry] = [:]
     public var errors: [SyncError] = []
