@@ -210,6 +210,44 @@ public enum FileOps {
         }
     }
 
+    /// Whether both items carry the same extended attributes (Finder tags, resource forks…) and ACL.
+    /// Neither changes an item's mtime, so a scan cannot see the difference. Anything that cannot
+    /// be read counts as different: copying it again is harmless, missing it is not.
+    static func sameAttributes(_ a: String, _ b: String) -> Bool {
+        guard let names = attributeNames(a), let others = attributeNames(b), names == others else { return false }
+        for name in names {
+            guard let x = attribute(name, of: a), let y = attribute(name, of: b), x == y else { return false }
+        }
+        return aclText(a) == aclText(b)
+    }
+
+    private static func attributeNames(_ path: String) -> Set<String>? {
+        let size = listxattr(path, nil, 0, XATTR_NOFOLLOW)
+        if size == 0 { return [] }
+        guard size > 0 else { return errno == ENOTSUP ? [] : nil }
+        var buf = [UInt8](repeating: 0, count: size)
+        let n = listxattr(path, &buf, size, XATTR_NOFOLLOW)
+        guard n >= 0 else { return nil }
+        // com.apple.provenance belongs to the system, which sets its own value on every file.
+        return Set(buf[..<n].split(separator: 0).map { String(decoding: $0, as: UTF8.self) }).subtracting(["com.apple.provenance"])
+    }
+
+    private static func attribute(_ name: String, of path: String) -> [UInt8]? {
+        let size = getxattr(path, name, nil, 0, 0, XATTR_NOFOLLOW)
+        guard size > 0 else { return size == 0 ? [] : nil }
+        var buf = [UInt8](repeating: 0, count: size)
+        let n = getxattr(path, name, &buf, size, 0, XATTR_NOFOLLOW)
+        return n < 0 ? nil : Array(buf[..<n])
+    }
+
+    private static func aclText(_ path: String) -> String? {
+        guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else { return nil }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        guard let text = acl_to_text(acl, nil) else { return nil }
+        defer { acl_free(text) }
+        return String(cString: text)
+    }
+
     /// Clears a user lock (uchg/uappnd). Returns the flags it had, or nil if it was not locked.
     @discardableResult
     static func unlock(_ path: String) -> UInt32? {

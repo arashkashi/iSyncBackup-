@@ -48,6 +48,8 @@ public final class Executor {
     private let pendingLock = NSLock()
     private var pending: [Pending] = []
     private var deletesApproved = true
+    /// `--compare hash`: attributes are compared too, not only when something else changed.
+    private var hashAudit: Bool { plan.audit }
     /// Folders that could not be deleted because of excluded items inside (relative paths).
     private var keptDirs = Set<String>()
     private let stopLock = NSLock()
@@ -200,7 +202,12 @@ public final class Executor {
             case .dirMeta:
                 // A directory marked "contents changed" only needs work if something actually
                 // changed inside it (a hash-check that found both sides identical touches nothing).
-                if a.reason == "contents changed", let src = a.src, !options.dryRun {
+                let audited = a.reason == "audit" || (hashAudit && a.reason == "contents changed")
+                if audited, options.dryRun || a.reason == "audit", FileOps.sameAttributes(srcPath, dstPath) {
+                    outcome = "dir metadata already current"
+                    break
+                }
+                if a.reason == "contents changed", !audited || FileOps.sameAttributes(srcPath, dstPath), let src = a.src, !options.dryRun {
                     var st = stat()
                     if lstat(dstPath, &st) == 0, st.st_mtimespec == src.mtime, (st.st_mode & 0o7777) == src.mode,
                        (st.st_flags & Planner.comparableFlags) == (src.flags & Planner.comparableFlags) {
@@ -331,9 +338,14 @@ public final class Executor {
         }
         if sd == dd && sbytes == dbytes {
             // Same bytes. Only bring the metadata (mtime etc.) in line so the next run is a quick skip.
-            if !options.dryRun, let d = a.dst, let s = a.src,
-               !Planner.metaEqual(s, d, comparePermissions: options.comparePermissions) || d.mtime != s.mtime {
-                try FileOps.copyMetadata(from: srcPath, to: dstPath, mtime: s.mtime)
+            // Tags, extended attributes and ACLs change without touching the mtime: look at them here.
+            if let d = a.dst, let s = a.src {
+                let attributesDiffer = !FileOps.sameAttributes(srcPath, dstPath)
+                if !options.dryRun, attributesDiffer || d.mtime != s.mtime
+                    || !Planner.metaEqual(s, d, comparePermissions: options.comparePermissions) {
+                    try FileOps.copyMetadata(from: srcPath, to: dstPath, mtime: s.mtime)
+                }
+                if attributesDiffer { stats.update { $0.metaUpdated += 1 } }
             }
             stats.addWork(bytes: sbytes, io: 0)
             stats.update { $0.hashedIdentical += 1 }

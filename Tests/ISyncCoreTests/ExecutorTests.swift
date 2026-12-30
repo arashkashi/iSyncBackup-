@@ -266,4 +266,45 @@ final class ExecutorTests: XCTestCase {
         XCTAssertFalse(ok, "unlink of a missing file counts as done, so only a final look notices")
         XCTAssertNotNil(snap.stoppedBecause)
     }
+
+    /// Tags, extended attributes and ACLs can change without touching size or mtime, so the full
+    /// audit has to look at them itself.
+    func testAuditBringsOverAttributesThatChangedWithoutTheDate() throws {
+        write(src + "/f", "same"); write(src + "/dir/sub/g", "same"); write(src + "/removed", "same")
+        try FileManager.default.createDirectory(atPath: src + "/empty", withIntermediateDirectories: true)
+        func set(_ path: String, _ name: String, _ value: String) { setxattr(path, name, value, value.utf8.count, 0, 0) }
+        func get(_ path: String, _ name: String) -> String? {
+            var buf = [UInt8](repeating: 0, count: 100)
+            let n = getxattr(path, name, &buf, 100, 0, 0)
+            return n < 0 ? nil : String(decoding: buf[..<n], as: UTF8.self)
+        }
+        set(src + "/removed", "user.old", "x")
+        func sync(_ compare: CompareMode, dryRun: Bool = false) -> Stats.Snapshot {
+            let (_, s, d) = makePlan()
+            var o = PlanOptions(); o.compare = compare
+            let (snap, ok) = run(Planner.plan(source: s, destination: d, options: o), s, d) { $0.dryRun = dryRun }
+            XCTAssertTrue(ok); XCTAssertTrue(snap.errors.isEmpty, "\(snap.errors)")
+            return snap
+        }
+        _ = sync(.quick)
+        XCTAssertEqual(get(dst + "/removed", "user.old"), "x")
+
+        for p in ["/f", "/dir", "/empty"] { set(src + p, "user.tag", "red") }
+        removexattr(src + "/removed", "user.old", 0)
+        let acl = Process(); acl.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        acl.arguments = ["+a", "everyone deny delete", src + "/dir/sub/g"]; try acl.run(); acl.waitUntilExit()
+
+        let dry = sync(.hash, dryRun: true)
+        XCTAssertEqual(dry.metaUpdated, 3); XCTAssertEqual(dry.dirMetaSet, 2)
+        XCTAssertNil(get(dst + "/f", "user.tag"), "a dry run changes nothing")
+
+        let real = sync(.hash)
+        XCTAssertEqual(real.metaUpdated, 3); XCTAssertEqual(real.dirMetaSet, 2)
+        for p in ["/f", "/dir", "/empty"] { XCTAssertEqual(get(dst + p, "user.tag"), "red", p) }
+        XCTAssertNil(get(dst + "/removed", "user.old"))
+        XCTAssertTrue(FileOps.sameAttributes(src + "/dir/sub/g", dst + "/dir/sub/g"))
+
+        let again = sync(.hash)
+        XCTAssertEqual(again.metaUpdated, 0); XCTAssertEqual(again.dirMetaSet, 0)
+    }
 }

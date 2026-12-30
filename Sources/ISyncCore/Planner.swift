@@ -63,6 +63,8 @@ public struct Action {
 
 /// The complete, ordered set of operations that turns `destination` into a mirror of `source`.
 public struct Plan {
+    /// Every file and folder is checked, not only those that look changed (`--compare hash`).
+    public var audit = false
     /// Removals needed because a path changed type (file↔dir↔symlink). Deepest first; run first.
     public var preDeletes: [Action] = []
     /// Shallowest first.
@@ -122,6 +124,7 @@ public enum Planner {
     public static func plan(source: Tree, destination dst: Tree, options: PlanOptions) -> Plan {
         precondition(source.foldKeys == dst.foldKeys, "both trees must fold names the same way")
         var plan = Plan()
+        plan.audit = options.compare == .hash
         // Destination keys we have accounted for; whatever is left over is extraneous.
         var handled = Set<String>()
         // Directories whose contents will change, so their mtime must be re-applied afterwards.
@@ -244,9 +247,9 @@ public enum Planner {
                 differs = !mtimeClose(s.mtime, d.mtime, window: options.mtimeWindow)
                     || !metaEqual(s, d, comparePermissions: options.comparePermissions)
             }
-            if isNew || dirty || differs {
+            if isNew || dirty || differs || options.compare == .hash {
                 plan.dirMeta.append(Action(kind: .dirMeta, relPath: s.relPath, src: s, dst: d,
-                                           reason: isNew ? "new" : (dirty ? "contents changed" : "metadata changed")))
+                                           reason: isNew ? "new" : dirty ? "contents changed" : differs ? "metadata changed" : "audit"))
             } else {
                 plan.unchangedDirs += 1
             }
