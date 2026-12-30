@@ -1,5 +1,50 @@
 import Foundation
 
+/// Everything the program says goes through here. Not `FileHandle.write`: that raises an exception
+/// when stderr cannot take the text (its disk is full, the terminal is gone, or another program
+/// made it non-blocking and it is busy), which would kill a backup because of its log. A busy
+/// stderr is waited for; text that cannot be written at all is dropped.
+enum Stderr {
+    static func write(_ s: String) {
+        Array(s.utf8).withUnsafeBytes { buf in
+            var off = 0
+            while off < buf.count {
+                let n = Darwin.write(STDERR_FILENO, buf.baseAddress! + off, buf.count - off)
+                if n > 0 { off += n; continue }
+                if n < 0 && errno == EINTR { continue }
+                guard n < 0 && errno == EAGAIN else { return }
+                var fd = pollfd(fd: STDERR_FILENO, events: Int16(POLLOUT), revents: 0)
+                _ = poll(&fd, 1, 1000)
+            }
+        }
+    }
+
+    /// Started with stdin, stdout or stderr closed (`2>&-`), the first file opened would take that
+    /// number, and messages would be written into it: a file of the backup. Fill the gaps first.
+    static func reserveStandardDescriptors() {
+        var fd: Int32
+        repeat { fd = open("/dev/null", O_RDWR) } while fd >= 0 && fd <= STDERR_FILENO
+        if fd >= 0 { Darwin.close(fd) }
+    }
+}
+
+/// `s` with control characters made visible. A file name may hold line breaks and escape codes;
+/// printed as they are, they could clear the screen, hide a line of a deletion list or fake a verdict.
+func visible(_ s: String) -> String {
+    func isControl(_ v: UInt32) -> Bool { v < 0x20 || (0x7F...0x9F).contains(v) }
+    guard s.unicodeScalars.contains(where: { isControl($0.value) }) else { return s }
+    var out = String.UnicodeScalarView()
+    for u in s.unicodeScalars {
+        switch u.value {
+        case ..<0x20: out.append(Unicode.Scalar(0x2400 + u.value)!)   // ␛, ␊, ␍ …
+        case 0x7F: out.append("\u{2421}")
+        case 0x80...0x9F: out.append("\u{FFFD}")
+        default: out.append(u)
+        }
+    }
+    return String(out)
+}
+
 /// Minimal ANSI terminal driver: a redrawn live status block at the bottom, with ordinary log
 /// lines scrolling above it. Writes to stderr so stdout stays clean for piping. Falls back to
 /// plain line output when stderr is not a TTY.
@@ -26,7 +71,7 @@ final class Terminal {
     }
 
     private func raw(_ s: String) {
-        FileHandle.standardError.write(s.data(using: .utf8)!)
+        Stderr.write(s)
     }
 
     /// Text without a line break after it (a question).

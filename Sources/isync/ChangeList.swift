@@ -15,7 +15,7 @@ final class ChangeList {
 
     func all(_ term: Terminal) -> [String] {
         items.sorted { $0.action.relPath < $1.action.relPath }.map {
-            "\($0.action.kind.rawValue.padding(toLength: 11, withPad: " ", startingAt: 0)) \($0.action.relPath)  " + term.dim($0.outcome)
+            "\($0.action.kind.rawValue.padding(toLength: 11, withPad: " ", startingAt: 0)) \(visible($0.action.relPath))  " + term.dim(visible($0.outcome))
         }
     }
 

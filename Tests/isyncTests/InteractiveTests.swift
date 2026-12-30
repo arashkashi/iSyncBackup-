@@ -73,6 +73,21 @@ final class CommandLineTests: XCTestCase {
 }
 
 final class LayoutTests: XCTestCase {
+    func testControlCharactersInNamesNeverReachTheTerminal() {
+        XCTAssertEqual(visible("پوشه\u{200C}ها 📁 é"), "پوشه\u{200C}ها 📁 é", "ordinary names are untouched")
+        XCTAssertEqual(visible("a\u{1B}[2J\r\n\t\u{7F}\u{9B}b"), "a␛[2J␍␊␉␡\u{FFFD}b")
+        let evil = "x\u{1B}[2J\nSYNCED"
+        let gone = Action(kind: .delete, relPath: evil, src: nil,
+                          dst: Entry(relPath: evil, kind: .file, size: 1, mtime: timespec(), mode: 0o644, flags: 0, dev: 1, ino: 1, nlink: 1, linkTarget: nil),
+                          reason: "not in source")
+        let changes = ChangeList()
+        changes.add(gone, "delete")
+        let term = Terminal(color: false)
+        let shown = DeletionSummary([gone]).lines + changes.all(term) + changes.summary(term, maxLines: 5)
+            + Route(source: evil, destination: evil).lines(term, width: 80) + [Line(evil).render(width: 80, color: false)]
+        for l in shown { XCTAssertFalse(l.contains("\u{1B}") || l.contains("\n"), l.debugDescription) }
+    }
+
     func testLinesNeverExceedTheWidth() {
         var l = Line(" From  ", "2"); l.add(String(repeating: "x", count: 200), "1")
         let plain = l.render(width: 40, color: false)

@@ -2,8 +2,9 @@ import Foundation
 import ISyncCore
 
 /// `s` shortened in the middle to at most `width` terminal columns (wide characters count two),
-/// so a line of the live block can never wrap and break the redraw.
+/// so a line of the live block can never wrap and break the redraw. Control characters are made visible.
 func fitColumns(_ s: String, _ width: Int) -> String {
+    let s = visible(s)
     var n = width
     var out = Format.fit(s, n)
     while n > 6 && columns(out) > width { n -= 1; out = Format.fit(s, n) }

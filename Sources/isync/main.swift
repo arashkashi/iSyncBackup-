@@ -21,13 +21,14 @@ func relative(_ path: String, to root: String) -> String {
 }
 
 func fail(_ term: Terminal, _ message: String) -> Int32 {
-    term.log(term.red("error: ") + message)
+    term.log(term.red("error: ") + visible(message))
     return 1
 }
 
 // MARK: - Main
 
 func main() -> Int32 {
+    Stderr.reserveStandardDescriptors()
     let argv = Array(CommandLine.arguments.dropFirst())
     // No arguments at a terminal: the interactive mode. Without a terminal (scripts, cron) the
     // old behaviour stays — a usage error, exit 1.
@@ -39,7 +40,7 @@ func main() -> Int32 {
         guard let parsed = try Options.parse(argv) else { return 0 }
         opts = parsed
     } catch {
-        FileHandle.standardError.write("error: \(error)\n".data(using: .utf8)!)
+        Stderr.write("error: " + visible("\(error)") + "\n")
         return 1
     }
     return execute(opts)
@@ -86,7 +87,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
             return fail(term, "destination does not exist and neither does its parent: \(opts.destination)")
         }
         if opts.dryRun {
-            term.log(term.yellow("note: ") + "destination \(opts.destination) does not exist; it would be created")
+            term.log(term.yellow("note: ") + "destination \(visible(opts.destination)) does not exist; it would be created")
         } else {
             do { try FileOps.makeDirectory(opts.destination) } catch { return fail(term, "cannot create destination: \(error)") }
             destinationCreated = true
@@ -112,7 +113,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
     if isInside(dst, src) {
         let rel = relative(dst, to: src)
         skipRelPaths.insert(caseInsensitive ? Tree.fold(rel) : rel)
-        term.log(term.yellow("note: ") + "destination lives inside source; '\(rel)' is excluded from the scan")
+        term.log(term.yellow("note: ") + "destination lives inside source; '\(visible(rel))' is excluded from the scan")
     }
 
     let srcFS = Scanner.fsTypeName(src)
@@ -131,15 +132,15 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
     var ignoreFileLoaded = false
     if FileManager.default.fileExists(atPath: ignoreFile) {
         do { try rules.load(file: ignoreFile); ignoreFileLoaded = true } catch {
-            term.log(term.yellow("warning: ") + "cannot read \(ignoreFile): \(error)")
+            term.log(term.yellow("warning: ") + "cannot read \(visible(ignoreFile)): \(error)")
         }
     }
 
     // --- Header -------------------------------------------------------------------------------
     if !opts.quiet {
         term.log(term.bold("isync \(Scanner.version)") + (opts.dryRun ? term.yellow("  [dry run]") : ""))
-        term.log("  source       \(src)  " + term.dim("(\(srcFS))"))
-        term.log("  destination  \(dst)  " + term.dim("(\(dstFS))") + (destinationCreated ? term.yellow("  created") : ""))
+        term.log("  source       \(visible(src))  " + term.dim("(\(srcFS))"))
+        term.log("  destination  \(visible(dst))  " + term.dim("(\(dstFS))") + (destinationCreated ? term.yellow("  created") : ""))
         var mode: [String] = []
         mode.append(opts.compare == .hash ? "compare: SHA-256 everything" : (mtimeWindow == 0 ? "compare: size+exact mtime, hash when in doubt" : "compare: size+mtime (±\(mtimeWindow)s), hash when in doubt"))
         mode.append(opts.verify ? "verify copies: on" : "verify copies: OFF")
@@ -250,7 +251,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
         if !plan.skippedSpecial.isEmpty {
             term.log(term.yellow("         \(plan.skippedSpecial.count) special file(s) (sockets/devices/pipes) cannot be copied and are skipped"))
         }
-        for e in sourceTree.errors + destTree.errors { term.log(term.red("  scan error: ") + e.description) }
+        for e in sourceTree.errors + destTree.errors { term.log(term.red("  scan error: ") + visible(e.description)) }
         term.log("")
     }
 
@@ -352,7 +353,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
     execOptions.flushAtEnd = opts.fsync
     execOptions.comparePermissions = !limited
     // Errors are shown the moment they happen, above the progress block, not just at the end.
-    execOptions.onError = { e in term.log(term.red("  error: ") + e.description) }
+    execOptions.onError = { e in term.log(term.red("  error: ") + visible(e.description)) }
     if !opts.yes && !opts.dryRun && !plan.postDeletes.isEmpty {
         let deletions = plan.postDeletes
         execOptions.confirmDeletions = {
@@ -374,7 +375,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
                 case "l", "list":
                     for a in deletions.sorted(by: { $0.relPath < $1.relPath }) {
                         let size = a.dst?.kind == .file ? "  " + Format.bytes(a.dst?.size ?? 0) : (a.dst?.kind == .directory ? "  (dir)" : "  (symlink)")
-                        term.log("    " + a.relPath + term.dim(size))
+                        term.log("    " + visible(a.relPath) + term.dim(size))
                     }
                 default:
                     term.log(term.dim("  keeping them" + (isatty(STDIN_FILENO) == 1 ? "" : " (no terminal; pass --yes to delete unattended)")))
@@ -391,8 +392,8 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
     let listActions = (opts.verbose || opts.dryRun) && !opts.quiet && changes == nil
     if listActions {
         execOptions.onAction = { action, outcome in
-            let tag = outcome.hasPrefix("ERROR") ? term.red(outcome) : term.dim(outcome)
-            term.log("  \(action.kind.rawValue.padding(toLength: 11, withPad: " ", startingAt: 0)) \(action.relPath)  \(tag)")
+            let tag = outcome.hasPrefix("ERROR") ? term.red(visible(outcome)) : term.dim(visible(outcome))
+            term.log("  \(action.kind.rawValue.padding(toLength: 11, withPad: " ", startingAt: 0)) \(visible(action.relPath))  \(tag)")
         }
     }
     let executor = Executor(plan: plan, source: sourceTree, destination: destTree, options: execOptions, stats: stats, cancellation: cancellation)
@@ -433,12 +434,12 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
 
     if !s.warnings.isEmpty {
         term.log("")
-        for w in s.warnings.prefix(50) { term.log(term.yellow("  warning: ") + w.description) }
+        for w in s.warnings.prefix(50) { term.log(term.yellow("  warning: ") + visible(w.description)) }
         if s.warnings.count > 50 { term.log(term.yellow("  … and \(s.warnings.count - 50) more warnings (see --report)")) }
     }
     if !s.errors.isEmpty {
         term.log("")
-        for e in s.errors.prefix(50) { term.log(term.red("  error: ") + e.description) }
+        for e in s.errors.prefix(50) { term.log(term.red("  error: ") + visible(e.description)) }
         if s.errors.count > 50 { term.log(term.red("  … and \(s.errors.count - 50) more errors (see --report)")) }
     }
     term.log("")
@@ -513,7 +514,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
                           skippedSpecial: plan.skippedSpecial.count, sourceChangedDuringCopy: s.sourceChangedDuringCopy),
             direction: direction,
             errors: s.errors, warnings: s.warnings, skippedSpecial: plan.skippedSpecial.map { $0.relPath })
-        do { try report.write(to: path); if !opts.quiet { term.log(term.dim("report written to \(path)")) } }
+        do { try report.write(to: path); if !opts.quiet { term.log(term.dim("report written to \(visible(path))")) } }
         catch { term.log(term.red("error: ") + "cannot write report: \(error)") }
     }
     return exitCode
@@ -555,6 +556,7 @@ struct DeletionSummary {
             (dir + "/", n == 0 ? "empty directory" : "\(Format.count(n)) items inside, \(Format.bytes(dirBytes[dir] ?? 0))")
         }
         rows += standalone
+        rows = rows.map { (visible($0.0), $0.1) }
         rows.sort { $0.0 < $1.0 }
         let width = min(70, rows.map { $0.0.count }.max() ?? 0)
         lines = rows.map { path, note in
@@ -653,8 +655,8 @@ final class FrameBuilder {
             }
             out.append("  source \(s.scanningSource == nil ? Format.count(s.scannedSource) + " items" : scanCount(s.scannedSource, of: expectedSource)) \(srcState)"
                        + " · destination \(s.scanningDestination == nil ? Format.count(s.scannedDestination) + " items" : scanCount(s.scannedDestination, of: expectedDestination)) \(dstState)")
-            if let d = s.scanningSource { out.append("  " + term.dim(Format.fit("src: " + (d.isEmpty ? "/" : d), width - 4))) }
-            if let d = s.scanningDestination { out.append("  " + term.dim(Format.fit("dst: " + (d.isEmpty ? "/" : d), width - 4))) }
+            if let d = s.scanningSource { out.append("  " + term.dim(Format.fit("src: " + (d.isEmpty ? "/" : visible(d)), width - 4))) }
+            if let d = s.scanningDestination { out.append("  " + term.dim(Format.fit("dst: " + (d.isEmpty ? "/" : visible(d)), width - 4))) }
         default:
             ioMeter.add(s.ioBytes)
             let eta: Double
@@ -707,7 +709,7 @@ final class FrameBuilder {
             counters.append(s.errors.isEmpty ? term.dim("errors 0") : term.red("errors \(s.errors.count)"))
             out.append("  " + counters.joined(separator: " · "))
             for (_, text) in s.current.sorted(by: { $0.key < $1.key }).prefix(3) {
-                out.append("  " + term.dim(Format.fit(text, width - 4)))
+                out.append("  " + term.dim(Format.fit(visible(text), width - 4)))
             }
             if s.deletesPending > 0 {
                 out.append("  " + term.yellow("▲ \(Format.count(s.deletesPending)) deletions await your approval — you will be asked when copying is done"))
@@ -724,10 +726,10 @@ func interactive() -> Int32 {
     switch Wizard().run() {
     case .run(let c): choice = c
     case .quit:
-        FileHandle.standardError.write("Nothing was changed.\n".data(using: .utf8)!)
+        Stderr.write("Nothing was changed.\n")
         return 0
     case .interrupted:
-        FileHandle.standardError.write("Cancelled — nothing was changed.\n".data(using: .utf8)!)
+        Stderr.write("Cancelled — nothing was changed.\n")
         return 130
     }
     let opts = choice.options

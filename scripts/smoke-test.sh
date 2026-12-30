@@ -267,6 +267,22 @@ echo x > "$WORK/anch/new"
 out="$(run --compare hash --no-verify --exclude /build "$WORK/anch" "$WORK/anch-bak")"
 check "an audit does not claim unverified copies" 'echo "$out" | grep -q "copies were NOT verified"'
 
+# The log must never stop, or get into, the backup.
+mkdir "$WORK/log"; for i in $(seq 1 400); do echo "$i" > "$WORK/log/$i"; done
+"$ISYNC" -v "$WORK/log" "$WORK/log-bak" 2>&-; rc=$?
+check "a closed stderr does not stop the backup" '[ $rc -eq 0 ] && diff -r "$WORK/log" "$WORK/log-bak" >/dev/null'
+rm -rf "$WORK/log-bak"
+if hdiutil create -size 2m -fs HFS+ -volname isyncLog "$WORK/log-disk" -quiet && mkdir "$WORK/log-mnt" \
+   && hdiutil attach "$WORK/log-disk.dmg" -mountpoint "$WORK/log-mnt" -nobrowse -quiet; then
+  : > "$WORK/log-mnt/log"; dd if=/dev/zero of="$WORK/log-mnt/fill" bs=4096 2>/dev/null   # small blocks: full to the last one
+  "$ISYNC" -v "$WORK/log" "$WORK/log-bak" 2>> "$WORK/log-mnt/log"; rc=$?
+  check "a log on a full disk does not stop the backup" '[ $rc -eq 0 ] && diff -r "$WORK/log" "$WORK/log-bak" >/dev/null'
+  hdiutil detach "$WORK/log-mnt" -quiet || hdiutil detach "$WORK/log-mnt" -force -quiet
+fi
+touch "$WORK/log/$(printf 'x\033[2J\nSYNCED')"
+out="$(run -n "$WORK/log" "$WORK/log-bak")"
+check "control characters in names are made visible" 'echo "$out" | grep -q "x␛\[2J␊SYNCED"'
+
 echo
 echo "=== $PASS passed, $FAIL failed ==="
 if [ $FAIL -eq 0 ]; then rm -rf "$WORK"; else echo "fixtures kept at $WORK"; fi

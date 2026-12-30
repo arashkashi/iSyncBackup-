@@ -39,7 +39,7 @@ struct Line {
         for p in parts {
             let room = width - used
             if room <= 0 { break }
-            var t = p.text
+            var t = visible(p.text)
             if columns(t) > room { t = clip(t, room - 1) + "…" }
             used += columns(t)
             // A highlighted row is drawn in reverse video as a whole; per-part colours would cut it up.
