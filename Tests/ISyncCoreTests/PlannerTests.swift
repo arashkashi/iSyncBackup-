@@ -171,6 +171,29 @@ final class PlannerTests: XCTestCase {
         XCTAssertEqual(p.workBytesTotal, 1051)
     }
 
+    func testLeadingSlashMeansOnlyAtTheRoot() {
+        for pattern in ["/build", "/build/", "/bui*"] {
+            let r = IgnoreRules(patterns: [pattern])
+            XCTAssertTrue(r.matches(relPath: "build", name: "build", isDirectory: true), pattern)
+            XCTAssertFalse(r.matches(relPath: "proj/build", name: "build", isDirectory: true), "\(pattern) must not hide deeper items")
+        }
+        XCTAssertFalse(IgnoreRules(patterns: ["/*.tmp"]).matches(relPath: "a/n.tmp", name: "n.tmp", isDirectory: false))
+    }
+
+    func testIgnoreFileFromWindowsOrWithOddBytesStillWorks() throws {
+        let path = NSTemporaryDirectory() + "isyncignore-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        for bytes in [Array("cache\r\n*.tmp\r\n".utf8), [0xEF, 0xBB, 0xBF] + Array("cache\n*.tmp".utf8),
+                      Array("# caf".utf8) + [0xE9] + Array("\ncache\n*.tmp\n".utf8)] {
+            FileManager.default.createFile(atPath: path, contents: Data(bytes))
+            var r = IgnoreRules()
+            try r.load(file: path)
+            XCTAssertEqual(r.count, 2)
+            XCTAssertTrue(r.matches(relPath: "cache", name: "cache", isDirectory: true))
+            XCTAssertTrue(r.matches(relPath: "a/n.tmp", name: "n.tmp", isDirectory: false))
+        }
+    }
+
     func testIgnoreRules() {
         var r = IgnoreRules(patterns: [".DS_Store", "*.tmp", "Library/Caches/*", "build/", "/top-only"])
         XCTAssertTrue(r.matches(relPath: "a/b/.DS_Store", name: ".DS_Store", isDirectory: false))

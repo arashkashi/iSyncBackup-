@@ -3,7 +3,7 @@ import Foundation
 /// Exclusion rules. Patterns use shell glob syntax (`fnmatch(3)`):
 ///   - A pattern without "/" matches the file/directory *name* anywhere in the tree (`*.tmp`, `.DS_Store`).
 ///   - A pattern containing "/" matches the full path relative to the root (`Library/Caches/*`).
-///     A leading "/" is stripped; it just documents that the pattern is root-anchored.
+///   - A leading "/" ties the pattern to the root: `/build` is only the top-level `build`.
 ///   - A trailing "/" restricts the pattern to directories.
 /// Excluding a directory excludes its whole subtree.
 public struct IgnoreRules {
@@ -31,6 +31,8 @@ public struct IgnoreRules {
         let pattern: String
         let fullPath: Bool
         let dirOnly: Bool
+        /// "/name": only an item directly in the root.
+        let rootOnly: Bool
         /// No wildcard: a plain comparison decides, much cheaper than fnmatch for every item.
         let literal: Bool
     }
@@ -46,9 +48,11 @@ public struct IgnoreRules {
         guard !p.isEmpty, !p.hasPrefix("#") else { return }
         var dirOnly = false
         if p.hasSuffix("/") { dirOnly = true; p.removeLast() }
-        if p.hasPrefix("/") { p.removeFirst() }
+        let anchored = p.hasPrefix("/")
+        if anchored { p.removeFirst() }
         guard !p.isEmpty else { return }
         rules.append(Rule(pattern: p, fullPath: p.contains("/"), dirOnly: dirOnly,
+                          rootOnly: anchored && !p.contains("/"),
                           literal: p.utf8.allSatisfy { $0 < 0x80 } && !p.contains(where: { "*?[\\".contains($0) })))
     }
 
@@ -57,10 +61,13 @@ public struct IgnoreRules {
     }
 
     /// Load a `.isyncignore`-style file: one pattern per line, `#` comments, blank lines ignored.
+    /// Split as bytes: Windows line ends count as one character with "\n" in a String, and one odd
+    /// byte must not switch off every other pattern in the file.
     public mutating func load(file path: String) throws {
-        let text = try String(contentsOfFile: path, encoding: .utf8)
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            add(String(line))
+        var bytes = try Data(contentsOf: URL(fileURLWithPath: path))[...]
+        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { bytes = bytes.dropFirst(3) }   // byte order mark
+        for line in bytes.split(whereSeparator: { $0 == 0x0A || $0 == 0x0D }) {
+            add(String(decoding: line, as: UTF8.self))
         }
     }
 
@@ -70,6 +77,7 @@ public struct IgnoreRules {
     public func matches(relPath: String, name: String, isDirectory: Bool) -> Bool {
         for r in rules {
             if r.dirOnly && !isDirectory { continue }
+            if r.rootOnly && relPath.utf8.count != name.utf8.count { continue }
             let subject = r.fullPath ? relPath : name
             if r.literal ? r.pattern == subject : fnmatch(r.pattern, subject, 0) == 0 { return true }
         }
