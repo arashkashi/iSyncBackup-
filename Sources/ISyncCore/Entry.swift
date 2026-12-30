@@ -175,10 +175,4 @@ public final class Tree {
         if relPath.isEmpty { return root }
         return root == "/" ? "/" + relPath : root + "/" + relPath
     }
-
-    /// All entries whose path is strictly under `relPath`.
-    public func descendants(of relPath: String) -> [Entry] {
-        let prefix = key(relPath) + "/"
-        return entries.compactMap { $0.key.hasPrefix(prefix) ? $0.value : nil }
-    }
 }

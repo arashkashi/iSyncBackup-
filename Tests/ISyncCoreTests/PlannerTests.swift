@@ -114,6 +114,26 @@ final class PlannerTests: XCTestCase {
         XCTAssertLessThan(paths.firstIndex(of: "d/g")!, paths.firstIndex(of: "d")!)
     }
 
+    func testReplacedFoldersTakeOnlyTheirOwnContents() {
+        let p = plan([link("X1", to: "t"), dir("d"), file("d/y")],
+                     [dir("x1"), file("x1/Sub"), dir("x10"), file("x10/keep"), file("x1.txt"), dir("d"), dir("d/y"), file("d/y/in"), file("d/yy")],
+                     fold: true) { $0.deleteExtraneous = true }
+        XCTAssertEqual(Set(p.preDeletes.map { $0.relPath }), ["x1", "x1/Sub", "d/y", "d/y/in"])
+        XCTAssertEqual(Set(p.postDeletes.map { $0.relPath }), ["x10", "x10/keep", "x1.txt", "d/yy"])
+    }
+
+    /// Planning once read the whole destination again for every replaced folder (12 s here, now under 1 s).
+    func testManyReplacedFoldersPlanQuickly() {
+        var s: [Entry] = [], d: [Entry] = []
+        for i in 0..<3000 {
+            s.append(link("p\(i)", to: "t")); d.append(dir("p\(i)"))
+            for j in 0..<15 { d.append(file("p\(i)/f\(j)")) }
+        }
+        let start = Date()
+        XCTAssertEqual(plan(s, d).preDeletes.count, 48_000)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
+
     func testFileReplacingDirectoryRemovesSubtreeFirstEvenWithoutDelete() {
         let p = plan([file("x")], [dir("x"), file("x/inner"), dir("x/sub"), file("x/sub/deep")])
         XCTAssertEqual(p.typeConflicts, 1)

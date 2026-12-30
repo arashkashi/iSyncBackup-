@@ -136,16 +136,21 @@ public enum Planner {
             guard let slash = key.utf8.lastIndex(of: UInt8(ascii: "/")) else { return }
             dirtyDirs.insert(String(key[..<slash]))
         }
+        // Destination folders that must make way for a file or symlink. What is inside them is
+        // collected in one pass over the destination later, not in one pass per folder.
+        var replacedDirs = Set<String>()
+        func isInReplacedDir(_ key: String) -> Bool {
+            var rest = key[...]
+            while let slash = rest.utf8.lastIndex(of: UInt8(ascii: "/")) {
+                rest = rest[..<slash]
+                if replacedDirs.contains(String(rest)) { return true }
+            }
+            return false
+        }
         /// Remove a destination item that is in the way, including everything under it.
         func removeConflicting(_ d: Entry) {
             plan.typeConflicts += 1
-            if d.kind == .directory {
-                for child in dst.descendants(of: d.relPath) {
-                    handled.insert(dst.key(child.relPath))
-                    plan.preDeletes.append(Action(kind: .delete, relPath: child.relPath, src: nil, dst: child,
-                                                  reason: "inside replaced directory"))
-                }
-            }
+            if d.kind == .directory { replacedDirs.insert(dst.key(d.relPath)) }
             plan.preDeletes.append(Action(kind: .delete, relPath: d.relPath, src: nil, dst: d,
                                           reason: "type changed to \(source[d.relPath]?.kind.rawValue ?? "?")"))
             markDirty(dst.key(d.relPath))
@@ -228,7 +233,10 @@ public enum Planner {
 
         // Extraneous destination items.
         for (key, d) in dst.entries where !handled.contains(key) {
-            if options.deleteExtraneous {
+            if !replacedDirs.isEmpty, isInReplacedDir(key) {
+                plan.preDeletes.append(Action(kind: .delete, relPath: d.relPath, src: nil, dst: d,
+                                              reason: "inside replaced directory"))
+            } else if options.deleteExtraneous {
                 plan.postDeletes.append(Action(kind: .delete, relPath: d.relPath, src: nil, dst: d, reason: "not in source"))
                 markDirty(key)
             } else {
