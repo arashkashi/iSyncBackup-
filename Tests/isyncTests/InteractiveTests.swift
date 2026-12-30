@@ -27,6 +27,19 @@ final class KeyDecoderTests: XCTestCase {
         XCTAssertEqual(keys("\u{1B}[1;5Px"), [.char("x")])
     }
 
+    /// A paste longer than one read is cut anywhere: every cut that falls inside a key must be
+    /// noticed, and no other, or keys are lost or typing waits for nothing.
+    func testACutInsideAKeyIsNoticed() {
+        for key in ["é", "ش", "日", "🙂", "\u{1B}[A", "\u{1B}OB", "\u{1B}[15~"] {
+            let bytes = Array(("a" + key).utf8)
+            XCTAssertFalse(KeyDecoder.endsMidKey(bytes), "\(key.debugDescription) is complete")
+            for n in 2..<bytes.count { XCTAssertTrue(KeyDecoder.endsMidKey(Array(bytes[..<n])), "\(key.debugDescription) cut after \(n - 1)") }
+        }
+        XCTAssertFalse(KeyDecoder.endsMidKey(Array("\u{1B}[Aabc".utf8)))
+        XCTAssertFalse(KeyDecoder.endsMidKey([]))
+        XCTAssertFalse(KeyDecoder.endsMidKey([0x80, 0x80]), "stray bytes are not waited for")
+    }
+
     func testTruncatedSequenceDoesNotCrash() {
         XCTAssertEqual(keys("\u{1B}["), [.escape])
     }

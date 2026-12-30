@@ -59,6 +59,20 @@ enum KeyDecoder {
         }
         return keys
     }
+
+    /// Whether `bytes` stops in the middle of a character or an escape sequence. A long paste
+    /// arrives in several reads, and a cut can fall anywhere.
+    static func endsMidKey(_ bytes: [UInt8]) -> Bool {
+        guard let last = bytes.last else { return false }
+        if last == 0x1B { return true }   // Esc itself, or the start of an arrow key
+        // An escape sequence: ESC [ or ESC O, then parameters, and no final byte yet.
+        if let esc = bytes.lastIndex(of: 0x1B), bytes[esc + 1] == UInt8(ascii: "[") || bytes[esc + 1] == UInt8(ascii: "O"),
+           !bytes[(esc + 2)...].contains(where: { (0x40...0x7E).contains($0) }) { return true }
+        // A UTF-8 character: its first byte says how many follow.
+        guard last >= 0x80, let lead = bytes.lastIndex(where: { $0 >= 0xC0 }) else { return false }
+        let length = bytes[lead] >= 0xF0 ? 4 : bytes[lead] >= 0xE0 ? 3 : 2
+        return bytes.count - lead < length
+    }
 }
 
 /// Owns the terminal while the interactive mode runs: no echo, keys one at a time, the
@@ -108,15 +122,7 @@ final class RawTerminal {
     }
 
     static func write(_ s: String) {
-        let data = Array(s.utf8)
-        data.withUnsafeBytes { buf in
-            var off = 0
-            while off < buf.count {
-                let n = Darwin.write(STDERR_FILENO, buf.baseAddress! + off, buf.count - off)
-                if n <= 0 { if errno == EINTR { continue }; return }
-                off += n
-            }
-        }
+        Stderr.write(s)
     }
 
     var size: (cols: Int, rows: Int) {
@@ -133,15 +139,16 @@ final class RawTerminal {
         var buf = [UInt8](repeating: 0, count: 256)
         var n = read(STDIN_FILENO, &buf, buf.count)
         if n <= 0 { return .interrupt }   // stdin closed: treat as cancel
-        // A lone ESC may be the start of an arrow-key sequence still in flight.
-        if n == 1 && buf[0] == 0x1B {
+        var bytes = Array(buf[0..<n])
+        // The rest of the last key may still be in flight; a real Esc has nothing after it.
+        while KeyDecoder.endsMidKey(bytes) {
             var more = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-            if poll(&more, 1, 40) > 0 {
-                let m = read(STDIN_FILENO, &buf[1], buf.count - 1)
-                if m > 0 { n += m }
-            }
+            guard poll(&more, 1, 40) > 0 else { break }
+            n = read(STDIN_FILENO, &buf, buf.count)
+            guard n > 0 else { break }
+            bytes += buf[0..<n]
         }
-        pending = KeyDecoder.decode(Array(buf[0..<n]))
+        pending = KeyDecoder.decode(bytes)
         return pending.isEmpty ? nil : pending.removeFirst()
     }
 
