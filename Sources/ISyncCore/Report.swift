@@ -91,6 +91,23 @@ public struct Report: Codable {
         self.skippedSpecial = skippedSpecial
     }
 
+    /// A run that was refused or stopped before it copied anything: the same layout, all counts 0.
+    public static func notRun(version: String, startedAt: Date, reason: String, exitCode: Int32, source: String, destination: String,
+                              dryRun: Bool, compare: CompareMode, verify: Bool, delete: Bool, fsync: Bool, jobs: Int,
+                              mtimeWindow: Double, excludes: [String]) -> Report {
+        let now = Date()
+        return Report(tool: "isync", version: version, startedAt: startedAt, finishedAt: now, durationSeconds: now.timeIntervalSince(startedAt),
+                      verdict: "NOT SYNCED — nothing was copied: \(reason)", exitCode: exitCode,
+                      settings: Settings(source: source, destination: destination, dryRun: dryRun, compare: compare, verify: verify,
+                                         delete: delete, fsync: fsync, jobs: jobs, mtimeWindow: mtimeWindow, excludes: excludes,
+                                         sourceFilesystem: "", destinationFilesystem: "", caseInsensitive: false),
+                      counts: Counts(scannedSource: 0, scannedDestination: 0, unchangedFiles: 0, unchangedBytes: 0, unchangedSymlinks: 0,
+                                     unchangedDirectories: 0, filesCopied: 0, bytesCopied: 0, filesUpdated: 0, hashedIdentical: 0, verified: 0,
+                                     metadataUpdated: 0, symlinks: 0, directoriesCreated: 0, directoryMetadataSet: 0, deleted: 0,
+                                     extraneousLeft: 0, typeConflicts: 0, skippedSpecial: 0, sourceChangedDuringCopy: 0),
+                      direction: DirectionCheck(), errors: [], warnings: [], skippedSpecial: [])
+    }
+
     public func write(to path: String) throws {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]

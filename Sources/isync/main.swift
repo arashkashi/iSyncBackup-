@@ -20,9 +20,10 @@ func relative(_ path: String, to root: String) -> String {
     return String(path.dropFirst(prefix.count))
 }
 
-func fail(_ term: Terminal, _ message: String) -> Int32 {
-    term.log(term.red("error: ") + visible(message))
-    return 1
+/// Why a run ended before it copied anything, for the report.
+final class EarlyEnd {
+    var reason = "the run ended before anything was copied"
+    var reportHandled = false
 }
 
 // MARK: - Main
@@ -69,7 +70,34 @@ enum Interrupts {
 /// the interactive wizard end up here, so they share every safety check and the same progress display.
 /// `changes`: collects what a dry run would do and shows it by folder, instead of one line per item.
 func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
+    let started = Date()
+    let end = EarlyEnd()
+    let exitCode = perform(opts, changes: changes, end: end)
+    // A refused run must not leave the last report standing: an unattended job that reads it
+    // would find yesterday's "SYNCED".
+    if let path = opts.reportPath, !end.reportHandled {
+        let report = Report.notRun(version: Scanner.version, startedAt: started, reason: end.reason, exitCode: exitCode,
+                                   source: Scanner.canonicalPath(opts.source) ?? opts.source,
+                                   destination: Scanner.canonicalPath(opts.destination) ?? opts.destination,
+                                   dryRun: opts.dryRun, compare: opts.compare, verify: opts.verify, delete: opts.delete,
+                                   fsync: opts.fsync, jobs: opts.jobs, mtimeWindow: opts.mtimeWindow ?? 0, excludes: opts.excludes)
+        writeReport(report, to: path, opts, Terminal(color: opts.color))
+    }
+    return exitCode
+}
+
+private func writeReport(_ report: Report, to path: String, _ opts: Options, _ term: Terminal) {
+    do { try report.write(to: path); if !opts.quiet { term.log(term.dim("report written to \(visible(path))")) } }
+    catch { term.log(term.red("error: ") + visible("cannot write report: \(error)")) }
+}
+
+private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> Int32 {
     let term = Terminal(color: opts.color)
+    func fail(_ term: Terminal, _ message: String) -> Int32 {
+        end.reason = message
+        term.log(term.red("error: ") + visible(message))
+        return 1
+    }
     let stats = Stats()
     let cancellation = Interrupts.cancellation
     // A Mac left alone goes to sleep in the middle of a long copy.
@@ -197,6 +225,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
     group.wait()
     if cancellation.isCancelled {
         term.stopLive()
+        end.reason = "interrupted during the scan"
         term.log(term.red("✖ INTERRUPTED during scan — nothing was changed."))
         return 130
     }
@@ -270,6 +299,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
         term.log("")
     }
     if direction.verdict == .reversed && !opts.dryRun {
+        end.reason = "the destination looks newer than the source, and copying over it was not approved"
         if opts.allowOlderSource {
             term.log(term.yellow("  Continuing: --allow-older-source was given."))
         } else if isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1 {
@@ -296,6 +326,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
 
     // --- Deletion safety gate -----------------------------------------------------------------
     if !opts.dryRun && plan.deleteCount > 0 {
+        end.reason = "refused to delete \(Format.count(plan.deleteCount)) of \(Format.count(destTree.count)) destination items"
         if !opts.force && destTree.count >= 100 && plan.deleteCount * 4 > destTree.count {
             term.log(term.red("✖ Refusing: ") + "this would delete \(Format.count(plan.deleteCount)) of \(Format.count(destTree.count)) destination items "
                      + "(\(plan.deleteCount * 100 / destTree.count)%). If the source is really that different, re-run with --force.")
@@ -303,6 +334,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
         }
         if !sourceTree.errors.isEmpty {
             term.log(term.red("✖ Refusing to delete: ") + "the source scan had errors, so 'missing from source' cannot be trusted. Fix the errors or drop --delete.")
+            end.reason = "refused to delete: the source could not be read completely"
             return 1
         }
         if !opts.yes && !plan.postDeletes.isEmpty {
@@ -335,6 +367,7 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
         term.log(term.yellow(term.bold("Space     ▲ this needs about \(Format.bytes(growth)) more on the destination, which has \(Format.bytes(free)) free")))
         if !plan.postDeletes.isEmpty { term.log("          Deletions come after copying, so they do not make room in time.") }
         if !opts.dryRun && !opts.yes && isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1 {
+            end.reason = "the destination has too little free space, and copying part of it was not approved"
             guard let goAhead = confirm("  Copy as much as fits?", no: "no — change nothing") else {
                 term.log(term.red("✖ INTERRUPTED — nothing was changed."))
                 return 130
@@ -514,8 +547,8 @@ func execute(_ opts: Options, changes: ChangeList? = nil) -> Int32 {
                           skippedSpecial: plan.skippedSpecial.count, sourceChangedDuringCopy: s.sourceChangedDuringCopy),
             direction: direction,
             errors: s.errors, warnings: s.warnings, skippedSpecial: plan.skippedSpecial.map { $0.relPath })
-        do { try report.write(to: path); if !opts.quiet { term.log(term.dim("report written to \(visible(path))")) } }
-        catch { term.log(term.red("error: ") + "cannot write report: \(error)") }
+        end.reportHandled = true
+        writeReport(report, to: path, opts, term)
     }
     return exitCode
 }
