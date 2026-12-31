@@ -135,9 +135,9 @@ public enum Advisor {
             } else {
                 note(.info, "This pair was tried before (\(age)) but the run did not start (exit \(last.exitCode)).")
             }
-            if last.synced && !last.verify && last.compare == .quick {
+            if hasUncheckedCopies(source: source.path, destination: destination.path, history: history) {
                 s.compare = .hash
-                note(.tip, "The last run skipped verification (--no-verify). A full SHA-256 audit is preselected to check every byte.")
+                note(.tip, "Files copied without verification (--no-verify) have not been checked by a complete audit since. A full SHA-256 audit is preselected to check every byte.")
             } else {
                 let audits = history.filter { $0.source == source.path && $0.destination == destination.path && $0.synced && $0.compare == .hash }
                 if let audit = audits.last {
@@ -201,6 +201,17 @@ public enum Advisor {
             note(.info, "Mirror mode (--delete): items that exist only in the destination are listed, and you are asked before anything is deleted.")
         }
         return s
+    }
+
+    /// Whether a run of this pair copied with --no-verify and no full audit has finished since. Quick
+    /// runs in between do not help: they trust the size and time of what is already there. An audit
+    /// that only warned (exit 3) counts; what changed during it is copied again anyway.
+    static func hasUncheckedCopies(source: String, destination: String, history: [RunRecord]) -> Bool {
+        for r in history.reversed() where r.source == source && r.destination == destination && !r.dryRun && r.exitCode != 1 {
+            if !r.verify { return true }
+            if r.compare == .hash && (r.exitCode == 0 || r.exitCode == 3) { return false }
+        }
+        return false
     }
 
     /// Places worth offering as a destination for `source`, best first: destinations this source

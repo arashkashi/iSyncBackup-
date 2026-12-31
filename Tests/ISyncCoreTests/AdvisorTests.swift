@@ -196,4 +196,32 @@ final class AdvisorTests: XCTestCase {
         XCTAssertEqual(FolderProbe.wholeDisk("/dev/disk4"), "disk4")
         XCTAssertEqual(FolderProbe.wholeDisk("//me@nas/share"), "//me@nas/share")
     }
+
+    func testAnAuditThatWasCutOffIsProposedAgain() {
+        // The two-pass first copy: pass 1 unverified, pass 2 (the audit) interrupted or with errors.
+        for exit: Int32 in [130, 2] {
+            let s = Advisor.suggest(source: src, destination: dst(["a"]),
+                                    history: [run(2, verify: false), run(1, exit: exit, compare: .hash)], now: now)
+            XCTAssertEqual(s.compare, .hash, "the copies of pass 1 have still not been read back (exit \(exit))")
+            XCTAssertTrue(has(s, .tip, "not been checked"))
+        }
+        // A later quick run trusts size and time, so it does not check them either.
+        let quick = Advisor.suggest(source: src, destination: dst(["a"]), history: [run(2, verify: false), run(1)], now: now)
+        XCTAssertEqual(quick.compare, .hash)
+        // Also when the unverified copy itself was cut off.
+        let cut = Advisor.suggest(source: src, destination: dst(["a"]), history: [run(2, exit: 130, verify: false)], now: now)
+        XCTAssertEqual(cut.compare, .hash)
+    }
+
+    func testAFinishedAuditSettlesEarlierUnverifiedCopies() {
+        for exit: Int32 in [0, 3] {   // 3: only files that changed during the run are left over
+            let s = Advisor.suggest(source: src, destination: dst(["a"]),
+                                    history: [run(3, verify: false), run(2, exit: exit, compare: .hash), run(1)], now: now)
+            XCTAssertEqual(s.compare, .quick, "exit \(exit)")
+        }
+        // Dry runs and runs refused at the start copied nothing.
+        let nothing = Advisor.suggest(source: src, destination: dst(["a"]),
+                                      history: [run(3), run(2, dry: true, verify: false), run(1, exit: 1, verify: false)], now: now)
+        XCTAssertEqual(nothing.compare, .quick)
+    }
 }
