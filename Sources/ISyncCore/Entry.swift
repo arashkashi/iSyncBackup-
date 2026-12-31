@@ -97,6 +97,8 @@ public final class Tree {
     public let root: String
     /// Whether lookups fold case + Unicode normalization. Decided by the caller for both trees at once.
     public let foldKeys: Bool
+    /// Fold the way APFS does; see `foldsFully`.
+    public let fullFold: Bool
     public let fsType: String
     public let rootDev: dev_t
     /// The root existed when it was scanned (false for trees built by hand, e.g. in tests).
@@ -115,9 +117,10 @@ public final class Tree {
     public internal(set) var leftovers: [(path: String, size: Int64)] = []
     public var leftoverBytes: Int64 { leftovers.reduce(0) { $0 + $1.size } }
 
-    public init(root: String, foldKeys: Bool, fsType: String, rootDev: dev_t) {
+    public init(root: String, foldKeys: Bool, fullFold: Bool = false, fsType: String, rootDev: dev_t) {
         self.root = root
         self.foldKeys = foldKeys
+        self.fullFold = fullFold
         self.fsType = fsType
         self.rootDev = rootDev
     }
@@ -127,7 +130,7 @@ public final class Tree {
     ///
     /// Called for every scanned item, so plain ASCII (nearly every path) skips the Unicode work:
     /// it has no decomposition, and lowercasing it is a byte operation.
-    public static func fold(_ relPath: String) -> String {
+    public static func fold(_ relPath: String, full: Bool = false) -> String {
         var path = relPath
         let ascii: (plain: Bool, upper: Bool) = path.withUTF8 { bytes in
             var all: UInt8 = 0
@@ -144,15 +147,34 @@ public final class Tree {
                 }
             }
         }
-        return foldUnicode(relPath)
+        return full ? foldFully(relPath) : foldUnicode(relPath)
     }
 
+    /// One letter for one letter, as HFS+ and FAT compare names. ("ς" is there for exFAT.)
     static func foldUnicode(_ relPath: String) -> String {
-        relPath.decomposedStringWithCanonicalMapping.lowercased()
+        let lower = relPath.decomposedStringWithCanonicalMapping.lowercased()
+        guard lower.unicodeScalars.contains("ς") else { return lower }
+        return String(String.UnicodeScalarView(lower.unicodeScalars.map { $0 == "ς" ? "σ" : $0 }))
+    }
+
+    /// APFS also takes "ß" for "ss", "ﬁ" for "fi" and so on. Going through upper case gives exactly
+    /// its pairs (checked for every letter against a volume); only "ı" is not an "i" to it.
+    static func foldFully(_ relPath: String) -> String {
+        let lower = relPath.decomposedStringWithCanonicalMapping.lowercased()
+        let folded = lower.unicodeScalars.split(separator: "ı", omittingEmptySubsequences: false)
+            .map { String($0).uppercased().lowercased() }.joined(separator: "ı")
+        return folded.decomposedStringWithCanonicalMapping
+    }
+
+    /// Whether a volume compares names with `foldFully`. Too few matches lose files (a copy under
+    /// the new name is deleted under the old one), too many only cost a false error. So network
+    /// shares, whose server may be a Mac, count as APFS.
+    public static func foldsFully(fsType: String) -> Bool {
+        !["hfs", "exfat", "msdos"].contains(fsType)
     }
 
     public func key(_ relPath: String) -> String {
-        foldKeys ? Tree.fold(relPath) : relPath
+        foldKeys ? Tree.fold(relPath, full: fullFold) : relPath
     }
 
     public subscript(relPath: String) -> Entry? {
@@ -166,10 +188,11 @@ public final class Tree {
     /// Adds a scanned entry. Two names that count as one here ("Foo" and "foo" from a
     /// case-sensitive volume) cannot both be kept: that is an error, never a silent overwrite.
     func merge(_ entry: Entry, key: String) {
-        if let other = entries[key], other.relPath != entry.relPath {
+        // Compared as bytes: to Swift, "é" and "e" + accent are equal, but they can be two files.
+        if let other = entries[key], !other.relPath.utf8.elementsEqual(entry.relPath.utf8) {
             let kept = min(other.relPath, entry.relPath), lost = max(other.relPath, entry.relPath)
             errors.append(SyncError(path: absolutePath(lost), op: "scan",
-                                    message: "its name differs from '\(kept)' only in upper/lower case; a case-insensitive volume can hold only one of them, so this one is not backed up"))
+                                    message: "to a case-insensitive volume its name is the same as '\(kept)' (only upper/lower case or spelling like ß/ss differs); it can hold only one of them, so this one is not backed up"))
             if other.relPath == kept { return }
         }
         entries[key] = entry

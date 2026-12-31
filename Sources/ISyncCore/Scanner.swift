@@ -115,11 +115,11 @@ public final class Scanner {
         }
     }
 
-    public func scan(root: String, foldKeys: Bool) -> Tree {
+    public func scan(root: String, foldKeys: Bool, fullFold: Bool = false) -> Tree {
         var st = stat()
         let rootSeen = lstat(root, &st) == 0
         let rootDev: dev_t = rootSeen ? st.st_dev : 0
-        let tree = Tree(root: root, foldKeys: foldKeys, fsType: Scanner.fsTypeName(root), rootDev: rootDev)
+        let tree = Tree(root: root, foldKeys: foldKeys, fullFold: fullFold, fsType: Scanner.fsTypeName(root), rootDev: rootDev)
         tree.rootSeen = rootSeen
 
         let queue = DirectoryQueue(root: (root, ""))

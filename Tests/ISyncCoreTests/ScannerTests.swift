@@ -207,6 +207,14 @@ final class ScannerTests: XCTestCase {
         XCTAssertTrue(t.errors.isEmpty, "a directory changing while read may return one name twice")
     }
 
+    func testAccentsSpelledTwoWaysAreNotASilentLoss() {
+        let t = Tree(root: "/x", foldKeys: false, fsType: "nfs", rootDev: 1)
+        for p in ["\u{e9}", "e\u{301}"] {
+            t.merge(Entry(relPath: p, kind: .file, size: 1, mtime: timespec(), mode: 0o644, flags: 0, dev: 1, ino: 1, nlink: 1, linkTarget: nil), key: t.key(p))
+        }
+        XCTAssertEqual(t.errors.count, 1)
+    }
+
     func testRootDisappearingDuringTheScanIsAnError() {
         let moved = root + "-moved"
         defer { rename(moved, root) }

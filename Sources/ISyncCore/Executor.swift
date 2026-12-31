@@ -266,6 +266,15 @@ public final class Executor {
     /// Deletes one item. Returns false when a folder stays because of items the exclusions left
     /// out of the scan: those were never offered for deletion, so they are not ours to delete.
     private func delete(_ a: Action, at path: String) throws -> Bool {
+        // What was scanned is what may go. If another file has that name by now, someone saved it
+        // since, or this run just copied it there under a name the volume takes for the same one.
+        // (Only where file numbers are stable; elsewhere this would refuse good deletions.)
+        if a.dst!.kind != .directory, ["apfs", "hfs"].contains(destination.fsType) {
+            var st = stat()
+            if lstat(path, &st) == 0, st.st_ino != a.dst!.ino {
+                throw FileOpError("delete", "replaced since the scan, so it was kept; run again")
+            }
+        }
         do {
             try inWritableParent(a.relPath) { try FileOps.remove(a.dst!, at: path) }
             return true

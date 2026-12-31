@@ -153,15 +153,19 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         return fail(term, "source is inside destination — with --delete this would erase the source. Refusing.")
     }
     var skipRelPaths: Set<String> = []
-    let caseInsensitive = Scanner.isCaseInsensitive(src) || (isDirectory(dst) && Scanner.isCaseInsensitive(dst))
+    let dstVolume = isDirectory(dst) ? dst : (dst as NSString).deletingLastPathComponent
+    let dstFS = Scanner.fsTypeName(dstVolume)
+    let dstCaseInsensitive = Scanner.isCaseInsensitive(dstVolume)
+    let caseInsensitive = Scanner.isCaseInsensitive(src) || dstCaseInsensitive
+    // The destination decides which names it cannot hold side by side.
+    let fullFold = dstCaseInsensitive && Tree.foldsFully(fsType: dstFS)
     if isInside(dst, src) {
         let rel = relative(dst, to: src)
-        skipRelPaths.insert(caseInsensitive ? Tree.fold(rel) : rel)
+        skipRelPaths.insert(caseInsensitive ? Tree.fold(rel, full: fullFold) : rel)
         term.log(term.yellow("note: ") + "destination lives inside source; '\(visible(rel))' is excluded from the scan")
     }
 
     let srcFS = Scanner.fsTypeName(src)
-    let dstFS = isDirectory(dst) ? Scanner.fsTypeName(dst) : Scanner.fsTypeName((dst as NSString).deletingLastPathComponent)
     let limited = Advisor.limitedFilesystems.contains(srcFS) || Advisor.limitedFilesystems.contains(dstFS)
     // APFS keeps nanosecond mtimes and copyfile() reproduces them exactly, so APFS→APFS can
     // compare exactly. HFS+ stores whole seconds; FAT/exFAT/network shares are coarser still.
@@ -221,7 +225,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         let scanner = Scanner(options: ScanOptions(excludes: rules, oneFileSystem: opts.oneFileSystem, skipRelPaths: skipRelPaths, jobs: opts.scanJobs),
                               cancelled: { cancellation.isCancelled },
                               progress: { n, dir in stats.update { $0.scannedSource = n; $0.scanningSource = dir } })
-        sourceTree = scanner.scan(root: src, foldKeys: caseInsensitive)
+        sourceTree = scanner.scan(root: src, foldKeys: caseInsensitive, fullFold: fullFold)
         stats.update { $0.scanningSource = nil }
         group.leave()
     }
@@ -231,10 +235,10 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
             let scanner = Scanner(options: ScanOptions(excludes: rules, oneFileSystem: opts.oneFileSystem, jobs: opts.scanJobs),
                                   cancelled: { cancellation.isCancelled },
                                   progress: { n, dir in stats.update { $0.scannedDestination = n; $0.scanningDestination = dir } })
-            destTree = scanner.scan(root: dst, foldKeys: caseInsensitive)
+            destTree = scanner.scan(root: dst, foldKeys: caseInsensitive, fullFold: fullFold)
             stats.update { $0.scanningDestination = nil }
         } else {
-            destTree = Tree(root: dst, foldKeys: caseInsensitive, fsType: dstFS, rootDev: 0)
+            destTree = Tree(root: dst, foldKeys: caseInsensitive, fullFold: fullFold, fsType: dstFS, rootDev: 0)
         }
         group.leave()
     }

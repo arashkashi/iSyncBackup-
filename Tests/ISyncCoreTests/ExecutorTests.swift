@@ -308,6 +308,16 @@ final class ExecutorTests: XCTestCase {
         XCTAssertEqual(again.metaUpdated, 0); XCTAssertEqual(again.dirMetaSet, 0)
     }
 
+    func testAFileReplacedSinceTheScanIsNotDeleted() {
+        write(src + "/keep", "k"); write(dst + "/gone", "old")
+        let (p, s, d) = makePlan()
+        write(dst + "/new", "saved meanwhile"); rename(dst + "/new", dst + "/gone")
+        let (stats, _) = run(p, s, d)
+        XCTAssertTrue(exists(dst + "/gone"))
+        XCTAssertEqual(stats.deleted, 0)
+        XCTAssertEqual(stats.errors.count, 1)
+    }
+
     func testLinkTargetsThatAreNotValidTextAreCopiedExactly() {
         let raw: [UInt8] = Array("caf".utf8) + [0xe9]
         _ = (raw + [0]).withUnsafeBytes { symlink($0.baseAddress!.assumingMemoryBound(to: CChar.self), src + "/l") }

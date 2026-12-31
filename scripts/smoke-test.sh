@@ -252,9 +252,18 @@ if hdiutil create -size 20m -fs "Case-sensitive APFS" -volname isyncCS -type SPA
    && hdiutil attach "$WORK/cs.sparseimage" -mountpoint "$WORK/cs-mnt" -nobrowse -quiet; then
   echo one > "$WORK/cs-mnt/Foo"; echo two > "$WORK/cs-mnt/foo"
   out="$(run "$WORK/cs-mnt" "$WORK/cs-bak")"; rc=$?
-  check "Foo and foo: never a false SYNCED"      '[ $rc -eq 2 ] && echo "$out" | grep -q "only in upper/lower case"'
+  check "Foo and foo: never a false SYNCED"      '[ $rc -eq 2 ] && echo "$out" | grep -q "only upper/lower case"'
+  out="$(run -n "$WORK/cs-mnt" "$WORK/cs-not-there")"
+  check "a dry run already finds Foo and foo"     'echo "$out" | grep -q "only upper/lower case"'
   hdiutil detach "$WORK/cs-mnt" -quiet || hdiutil detach "$WORK/cs-mnt" -force -quiet
 fi
+
+# APFS takes "ß" for "ss": the copy under the new name must not be deleted under the old one.
+mkdir -p "$WORK/ren/Gruss"; for i in $(seq 20); do echo $i > "$WORK/ren/$i"; done; echo s > "$WORK/ren/Strasse.txt"; echo g > "$WORK/ren/Gruss/a"
+run "$WORK/ren" "$WORK/ren-bak" >/dev/null
+for n in Strasse.txt:Straße.txt Gruss:Gruß; do mv "$WORK/ren/${n%%:*}" "$WORK/ren/t"; mv "$WORK/ren/t" "$WORK/ren/${n##*:}"; done
+out="$(run --delete --yes "$WORK/ren" "$WORK/ren-bak")"; rc=$?
+check "ss renamed to ß: nothing is lost with --delete" '[ $rc -eq 0 ] && [ -f "$WORK/ren-bak/Straße.txt" ] && [ -f "$WORK/ren-bak/Gruß/a" ]'
 
 # A link may point to bytes that are not valid text.
 mkdir "$WORK/lnk"

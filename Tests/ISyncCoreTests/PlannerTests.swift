@@ -234,4 +234,19 @@ final class PlannerTests: XCTestCase {
         for b in UInt8(0)..<128 { let c = "a" + String(UnicodeScalar(b)) + "Z"; XCTAssertEqual(Array(Tree.fold(c).utf8), Array(Tree.foldUnicode(c).utf8)) }
         XCTAssertEqual(Tree.fold("É"), Tree.fold("e\u{301}"))
     }
+
+    func testFullFoldingMatchesTheTestVolume() throws {
+        let dir = NSTemporaryDirectory() + "isync-fold-\(UUID().uuidString)"
+        mkdir(dir, 0o755); defer { try? FileManager.default.removeItem(atPath: dir) }
+        try XCTSkipUnless(Scanner.fsTypeName(dir) == "apfs" && Scanner.isCaseInsensitive(dir), "needs case-insensitive APFS")
+        let pairs = [("Straße", "STRASSE"), ("ẞ", "ß"), ("ς", "Σ"), ("µ", "μ"), ("ﬁn", "FIN"), ("ŉ", "ʼn"), ("ſ", "s"), ("é", "E\u{301}"),
+                     ("ı", "i"), ("İ", "i"), ("ı", "I"), ("ø", "o"), ("ᾳ", "αι"), ("Maße", "Mase"), ("ي", "ی")]
+        for (a, b) in pairs {
+            let fd = open(dir + "/" + a, O_CREAT | O_WRONLY, 0o644); close(fd)
+            let same = access(dir + "/" + b, F_OK) == 0
+            unlink(dir + "/" + a)
+            XCTAssertEqual(Array(Tree.fold(a, full: true).utf8) == Array(Tree.fold(b, full: true).utf8), same, "\(a) / \(b)")
+        }
+        XCTAssertNotEqual(Tree.fold("Maße"), Tree.fold("Masse"), "two files on HFS+ and FAT")
+    }
 }

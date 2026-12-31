@@ -122,7 +122,7 @@ public enum Planner {
     }
 
     public static func plan(source: Tree, destination dst: Tree, options: PlanOptions) -> Plan {
-        precondition(source.foldKeys == dst.foldKeys, "both trees must fold names the same way")
+        precondition(source.foldKeys == dst.foldKeys && source.fullFold == dst.fullFold, "both trees must fold names the same way")
         var plan = Plan()
         plan.audit = options.compare == .hash
         // Destination keys we have accounted for; whatever is left over is extraneous.
