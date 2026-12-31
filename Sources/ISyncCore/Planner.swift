@@ -15,7 +15,8 @@ public struct PlanOptions {
     /// Two mtimes closer than this (seconds) are considered equal. 0 = exact nanosecond match
     /// (APFS→APFS); 1s when HFS+ is involved; 2s for FAT/exFAT/network destinations.
     public var mtimeWindow: Double = 0
-    /// Remove destination items that do not exist in the source (`--delete`).
+    /// Remove destination items that do not exist in the source (`--delete`), and folders with files
+    /// in them that stand where the source now has a file or link.
     public var deleteExtraneous: Bool = false
     /// False when the destination filesystem cannot store POSIX permissions (FAT/exFAT/SMB),
     /// otherwise every run would try to "fix" them again.
@@ -25,6 +26,8 @@ public struct PlanOptions {
 }
 
 public enum ActionKind: String, Codable {
+    /// Same item, spelled differently ("readme.md" → "README.md") where the volume sees one name.
+    case rename
     case mkdir
     case copy
     /// Sizes match; hash both sides at execution time and copy only if the digests differ.
@@ -65,6 +68,8 @@ public struct Action {
 public struct Plan {
     /// Every file and folder is checked, not only those that look changed (`--compare hash`).
     public var audit = false
+    /// Shallowest first; run before everything else, so every later path is spelled as in the source.
+    public var renames: [Action] = []
     /// Removals needed because a path changed type (file↔dir↔symlink). Deepest first; run first.
     public var preDeletes: [Action] = []
     /// Shallowest first.
@@ -85,6 +90,9 @@ public struct Plan {
     public var extraneousBytes: Int64 = 0
     /// Paths whose type changed; each one costs a removal in the destination.
     public var typeConflicts = 0
+    /// Source files and links that cannot be backed up: the destination has a folder with files in it
+    /// under their name, and without `deleteExtraneous` it is not removed.
+    public var blocked: [Entry] = []
     /// Sockets, FIFOs, devices in the source — cannot be backed up as files.
     public var skippedSpecial: [Entry] = []
 
@@ -101,7 +109,7 @@ public struct Plan {
         fileActions.reduce(0) { $0 + ($1.kind == .copy ? ($1.src?.size ?? 0) - ($1.dst?.size ?? 0) : 0) }
     }
     public var totalActions: Int {
-        preDeletes.count + mkdirs.count + fileActions.count + postDeletes.count + dirMeta.count
+        renames.count + preDeletes.count + mkdirs.count + fileActions.count + postDeletes.count + dirMeta.count
     }
     public var isEmpty: Bool { totalActions == 0 }
 }
@@ -147,21 +155,50 @@ public enum Planner {
             }
             return false
         }
+        var folderRenamed = false
+        /// Where a destination item is once the renames are done: its folder may have a new spelling.
+        func currentPath(_ d: Entry) -> String {
+            guard folderRenamed else { return d.relPath }
+            var rest = d.relPath[...]
+            while let slash = rest.utf8.lastIndex(of: UInt8(ascii: "/")) {
+                rest = rest[..<slash]
+                let key = dst.key(String(rest))
+                if let s = source.entries[key], s.kind == .directory, dst.entries[key]?.kind == .directory {
+                    return s.relPath + d.relPath[slash...]
+                }
+            }
+            return d.relPath
+        }
         /// Remove a destination item that is in the way, including everything under it.
         func removeConflicting(_ d: Entry) {
             plan.typeConflicts += 1
             if d.kind == .directory { replacedDirs.insert(dst.key(d.relPath)) }
-            plan.preDeletes.append(Action(kind: .delete, relPath: d.relPath, src: nil, dst: d,
+            plan.preDeletes.append(Action(kind: .delete, relPath: currentPath(d), src: nil, dst: d,
                                           reason: "type changed to \(source[d.relPath]?.kind.rawValue ?? "?")"))
             markDirty(dst.key(d.relPath))
         }
 
         let sourceEntries = source.entries.map { (key: $0.key, entry: $0.value) }.sorted { $0.entry.relPath < $1.entry.relPath }
 
+        // Destination folders where the source has a file or link; decided after the loop when they may
+        // have to stay (without --delete, one that holds files does).
+        var inTheWay: [(key: String, src: Entry, dst: Entry)] = []
+
         handled.reserveCapacity(dst.entries.count)
         for (key, s) in sourceEntries {
             let d = dst.entries[key]
             if d != nil { handled.insert(key) }
+            if let d, d.kind == s.kind {
+                if s.kind != .other, s.relPath != d.relPath, s.name != d.name {
+                    // (Swift's "==" takes composed and decomposed accents for equal: HFS+ stores its own form.)
+                    plan.renames.append(Action(kind: .rename, relPath: s.relPath, src: s, dst: d, reason: "was \(d.name)"))
+                    if s.kind == .directory { folderRenamed = true }
+                    markDirty(key)
+                }
+            } else if let d, d.kind == .directory, s.kind != .other, !options.deleteExtraneous {
+                inTheWay.append((key, s, d))
+                continue
+            }
 
             switch s.kind {
             case .other:
@@ -231,13 +268,35 @@ public enum Planner {
             }
         }
 
+        if !inTheWay.isEmpty {
+            let folders = Set(inTheWay.map { $0.key })
+            var holdsFiles = Set<String>()
+            for (key, d) in dst.entries where d.kind != .directory {
+                var rest = key[...]
+                while let slash = rest.utf8.lastIndex(of: UInt8(ascii: "/")) {
+                    rest = rest[..<slash]
+                    if folders.contains(String(rest)) { holdsFiles.insert(String(rest)) }
+                }
+            }
+            for (key, s, d) in inTheWay {
+                if holdsFiles.contains(key) {
+                    plan.blocked.append(s)
+                    plan.extraneous += 1   // the folder; what is in it is counted below
+                    continue
+                }
+                removeConflicting(d)
+                plan.fileActions.append(Action(kind: s.kind == .file ? .copy : .symlink, relPath: s.relPath, src: s, dst: nil, reason: "replaced directory"))
+                markDirty(key)
+            }
+        }
+
         // Extraneous destination items.
         for (key, d) in dst.entries where !handled.contains(key) {
             if !replacedDirs.isEmpty, isInReplacedDir(key) {
-                plan.preDeletes.append(Action(kind: .delete, relPath: d.relPath, src: nil, dst: d,
+                plan.preDeletes.append(Action(kind: .delete, relPath: currentPath(d), src: nil, dst: d,
                                               reason: "inside replaced directory"))
             } else if options.deleteExtraneous {
-                plan.postDeletes.append(Action(kind: .delete, relPath: d.relPath, src: nil, dst: d, reason: "not in source"))
+                plan.postDeletes.append(Action(kind: .delete, relPath: currentPath(d), src: nil, dst: d, reason: "not in source"))
                 markDirty(key)
             } else {
                 plan.extraneous += 1
@@ -264,6 +323,7 @@ public enum Planner {
         }
 
         // Ordering guarantees: parents before children for creation, children before parents for removal.
+        plan.renames.sort { $0.relPath < $1.relPath }
         plan.mkdirs.sort { $0.relPath < $1.relPath }
         plan.preDeletes.sort { ($0.dst?.depth ?? 0, $0.relPath) > ($1.dst?.depth ?? 0, $1.relPath) }
         plan.postDeletes.sort { ($0.dst?.depth ?? 0, $0.relPath) > ($1.dst?.depth ?? 0, $1.relPath) }

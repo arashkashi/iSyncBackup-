@@ -20,7 +20,7 @@ final class ChangeList {
     }
 
     struct Group {
-        var folders = 0, new = 0, updated = 0, deleted = 0, details = 0
+        var folders = 0, new = 0, updated = 0, deleted = 0, renamed = 0, details = 0
         var newBytes: Int64 = 0, updatedBytes: Int64 = 0, deletedBytes: Int64 = 0
     }
 
@@ -41,6 +41,7 @@ final class ChangeList {
                 else { g.updated += 1; g.updatedBytes += a.src?.size ?? 0 }
             case .delete: g.deleted += 1; g.deletedBytes += a.dst?.size ?? 0
             case .updateMeta, .dirMeta: g.details += 1
+            case .rename: g.renamed += 1
             case .mkdir: g.folders += 1
             }
             out[key] = g
@@ -62,6 +63,7 @@ final class ChangeList {
             if v.new > 0 { parts.append("\(Format.count(v.new)) new (\(Format.bytes(v.newBytes)))") }
             if v.updated > 0 { parts.append("\(Format.count(v.updated)) updated (\(Format.bytes(v.updatedBytes)))") }
             if v.deleted > 0 { parts.append(term.red("\(Format.count(v.deleted)) deleted (\(Format.bytes(v.deletedBytes)))")) }
+            if v.renamed > 0 { parts.append("\(Format.count(v.renamed)) renamed") }
             if v.folders > 0 { parts.append("\(Format.count(v.folders)) new folder\(v.folders == 1 ? "" : "s")") }
             if v.details > 0 { parts.append(term.dim("\(Format.count(v.details)) dates or permissions")) }
             let name = fitColumns(key, width)

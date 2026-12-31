@@ -130,12 +130,13 @@ final class PlannerTests: XCTestCase {
             for j in 0..<15 { d.append(file("p\(i)/f\(j)")) }
         }
         let start = Date()
-        XCTAssertEqual(plan(s, d).preDeletes.count, 48_000)
+        XCTAssertEqual(plan(s, d) { $0.deleteExtraneous = true }.preDeletes.count, 48_000)
+        XCTAssertEqual(plan(s, d).blocked.count, 3000)
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
     }
 
-    func testFileReplacingDirectoryRemovesSubtreeFirstEvenWithoutDelete() {
-        let p = plan([file("x")], [dir("x"), file("x/inner"), dir("x/sub"), file("x/sub/deep")])
+    func testFileReplacingDirectoryRemovesSubtreeFirst() {
+        let p = plan([file("x")], [dir("x"), file("x/inner"), dir("x/sub"), file("x/sub/deep")]) { $0.deleteExtraneous = true }
         XCTAssertEqual(p.typeConflicts, 1)
         let pre = p.preDeletes.map { $0.relPath }
         XCTAssertEqual(Set(pre), ["x", "x/inner", "x/sub", "x/sub/deep"])
@@ -143,6 +144,26 @@ final class PlannerTests: XCTestCase {
         XCTAssertLessThan(pre.firstIndex(of: "x/sub/deep")!, pre.firstIndex(of: "x/sub")!)
         XCTAssertEqual(kinds(p.fileActions)["x"], .copy)
         XCTAssertEqual(p.extraneous, 0, "subtree members are not double-counted as extraneous")
+    }
+
+    func testAFolderWithFilesIsKeptWithoutDelete() {
+        let p = plan([file("x"), link("y", to: "t"), file("z")],
+                     [dir("x"), dir("x/sub"), file("x/sub/deep"), dir("y"), link("y/l", to: "a"), dir("z"), dir("z/empty")])
+        XCTAssertEqual(p.blocked.map { $0.relPath }, ["x", "y"])
+        XCTAssertEqual(p.preDeletes.map { $0.relPath }, ["z/empty", "z"], "a folder without files is no loss")
+        XCTAssertEqual(p.fileActions.map { $0.relPath }, ["z"])
+        XCTAssertEqual(p.extraneous, 5)
+        XCTAssertTrue(p.postDeletes.isEmpty)
+    }
+
+    func testAnotherSpellingIsRenamedAndDeletionsFollowTheFolder() {
+        let p = plan([dir("Photos"), file("Photos/A.jpg"), dir("Photos/In"), dir("Photos/In/deep"), link("L", to: "t"), file("Photos/é")],
+                     [dir("photos"), file("photos/a.jpg"), dir("photos/in"), dir("photos/in/deep"), file("photos/in/deep/old"), link("l", to: "t"),
+                      file("photos/e\u{301}")],
+                     fold: true) { $0.deleteExtraneous = true }
+        XCTAssertEqual(p.renames.map { $0.relPath }, ["L", "Photos", "Photos/A.jpg", "Photos/In"], "folders first; accents are only stored differently")
+        XCTAssertEqual(p.postDeletes.map { $0.relPath }, ["Photos/In/deep/old"])
+        XCTAssertTrue(p.fileActions.isEmpty, "nothing is copied again")
     }
 
     func testDirectoryReplacingFile() {
@@ -166,7 +187,8 @@ final class PlannerTests: XCTestCase {
 
     func testCaseFoldingMatchesAcrossCaseOnInsensitiveVolumes() {
         let p = plan([file("Readme.MD")], [file("readme.md")], fold: true)
-        XCTAssertTrue(p.isEmpty, "same file on a case-insensitive volume; no phantom copy+delete")
+        XCTAssertTrue(p.fileActions.isEmpty && p.extraneous == 0, "same file on a case-insensitive volume; no phantom copy+delete")
+        XCTAssertEqual(p.renames.count, 1)
         let q = plan([file("Readme.MD")], [file("readme.md")], fold: false)
         XCTAssertEqual(q.fileActions.count, 1)
         XCTAssertEqual(q.extraneous, 1)

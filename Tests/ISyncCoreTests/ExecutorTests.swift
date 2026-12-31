@@ -329,4 +329,24 @@ final class ExecutorTests: XCTestCase {
         XCTAssertEqual(Scanner(options: ScanOptions()).scan(root: dst, foldKeys: true)["l"]?.linkTarget?.bytes, raw)
         XCTAssertTrue({ makePlan().0.isEmpty }())
     }
+
+    func testARespellNeverReplacesAnotherItem() throws {
+        write(dst + "/one", "1"); write(dst + "/two", "2")
+        XCTAssertThrowsError(try FileOps.respell(dst + "/one", as: dst + "/two"))
+        XCTAssertEqual(try String(contentsOfFile: dst + "/two", encoding: .utf8), "2")
+        XCTAssertTrue(exists(dst + "/one"))
+    }
+
+    func testRespellInsideLockedAndReadOnlyFolders() {
+        defer { for r in [src, dst] { for p in ["/Locked", "/ro", "/ro/In"] { lchflags(r + p, 0); chmod(r + p, 0o755) } } }
+        write(src + "/locked/a", "a"); write(src + "/ro/in/b", "b")
+        syncAndExpectNothingLeft()
+        rename(src + "/locked/a", src + "/locked/A"); rename(src + "/locked", src + "/Locked")
+        rename(src + "/ro/in/b", src + "/ro/in/B"); rename(src + "/ro/in", src + "/ro/In")
+        lchflags(src + "/Locked", UInt32(UF_IMMUTABLE)); lchflags(dst + "/locked", UInt32(UF_IMMUTABLE))
+        chmod(src + "/ro/In", 0o555); chmod(src + "/ro", 0o555); chmod(dst + "/ro/in", 0o555); chmod(dst + "/ro", 0o555)
+        syncAndExpectNothingLeft()
+        XCTAssertEqual(Set((try? FileManager.default.subpathsOfDirectory(atPath: dst)) ?? []), ["Locked", "Locked/A", "ro", "ro/In", "ro/In/B"])
+        XCTAssertEqual(flags(dst + "/Locked") & UInt32(UF_IMMUTABLE), UInt32(UF_IMMUTABLE))
+    }
 }

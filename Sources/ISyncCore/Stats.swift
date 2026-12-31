@@ -44,6 +44,8 @@ public final class Stats {
         /// Copies left without metadata/verification because the run was interrupted.
         public var unfinalized = 0
         public var symlinks = 0
+        /// Items given the source's spelling of their name.
+        public var renamed = 0
         public var dirsCreated = 0
         public var dirMetaSet = 0
         public var deleted = 0

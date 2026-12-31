@@ -285,6 +285,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         let hashes = plan.fileActions.filter { $0.kind == .hashCompare }
         let metas = plan.fileActions.filter { $0.kind == .updateMeta }
         let links = plan.fileActions.filter { $0.kind == .symlink }
+        if !plan.renames.isEmpty { parts.append("rename \(Format.count(plan.renames.count))") }
         if !copies.isEmpty { parts.append("copy \(Format.count(copies.count)) files (\(Format.bytes(plan.bytesToCopy)))") }
         if !hashes.isEmpty { parts.append("hash-check \(Format.count(hashes.count)) files (\(Format.bytes(hashes.reduce(0) { $0 + $1.workBytes })))") }
         if !metas.isEmpty { parts.append("metadata \(Format.count(metas.count))") }
@@ -295,6 +296,11 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         term.log(term.bold("Plan     ") + parts.joined(separator: " · "))
         if plan.typeConflicts > 0 {
             term.log(term.yellow("         \(plan.typeConflicts) path(s) changed type (file/directory/symlink) and will be replaced"))
+        }
+        if !plan.blocked.isEmpty {
+            term.log(term.yellow("         ▲ \(Format.count(plan.blocked.count)) item(s) cannot be backed up: a folder with files in it has the same name in the destination, and is kept without --delete:"))
+            for e in plan.blocked.prefix(10) { term.log("           " + visible(e.relPath)) }
+            if plan.blocked.count > 10 { term.log(term.dim("           … and \(Format.count(plan.blocked.count - 10)) more")) }
         }
         if plan.extraneous > 0 {
             term.log(term.yellow("         \(Format.count(plan.extraneous)) item(s) (\(Format.bytes(plan.extraneousBytes))) exist only in the destination — kept; use --delete to remove them"))
@@ -399,6 +405,13 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         term.log("")
     }
 
+    // The source is not fully backed up while such a folder is in the way, so this cannot end in SYNCED.
+    if !opts.dryRun {
+        for e in plan.blocked {
+            stats.error(SyncError(path: e.relPath, op: "copy", message: "not backed up: the destination has a folder with files in it under this name. It is kept; --delete replaces it"))
+        }
+    }
+
     // --- Execute ------------------------------------------------------------------------------
     var execOptions = ExecOptions()
     execOptions.dryRun = opts.dryRun
@@ -478,6 +491,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         if s.hashedIdentical > 0 { lines.append("\(Format.count(s.hashedIdentical)) files confirmed identical by SHA-256") }
         if plan.unchangedFiles > 0 { lines.append("\(Format.count(plan.unchangedFiles)) files (\(Format.bytes(plan.unchangedBytes))) unchanged by size+mtime — not re-read") }
         if s.metaUpdated > 0 { lines.append("\(would ? "would refresh metadata" : "metadata refreshed") on \(Format.count(s.metaUpdated)) files") }
+        if s.renamed > 0 { lines.append("\(would ? "would rename" : "renamed") \(Format.count(s.renamed)) items to the spelling in the source") }
         if s.symlinks > 0 { lines.append("\(Format.count(s.symlinks)) symlinks") }
         if s.dirsCreated > 0 { lines.append("\(Format.count(s.dirsCreated)) directories \(would ? "to create" : "created")") }
         if s.deleted > 0 { lines.append("\(Format.count(s.deleted)) items \(would ? "would be deleted" : "deleted")") }
@@ -500,7 +514,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
     }
     term.log("")
 
-    let verdict: String
+    var verdict: String
     let exitCode: Int32
     if !completed, let why = s.stoppedBecause {
         verdict = "STOPPED — NOT SYNCED: \(why). \(Format.count(s.actionsDone)) of \(Format.count(s.actionsTotal)) actions were completed. Reconnect it and run again to finish."
@@ -519,6 +533,9 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
     } else if opts.dryRun {
         verdict = plan.isEmpty ? "DRY RUN — already in sync, nothing would change."
                                : "DRY RUN — \(Format.count(plan.totalActions)) action(s) would be performed. Nothing was changed."
+        if !plan.blocked.isEmpty {
+            verdict = "DRY RUN — \(Format.count(plan.totalActions)) action(s) would be performed, but \(Format.count(plan.blocked.count)) item(s) would NOT be backed up (see above). Nothing was changed."
+        }
         exitCode = 0
         term.log(term.cyan(term.bold("● " + verdict)))
     } else if !s.warnings.isEmpty {
@@ -567,7 +584,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
                           hashedIdentical: s.hashedIdentical, verified: s.verified, metadataUpdated: s.metaUpdated,
                           symlinks: s.symlinks, directoriesCreated: s.dirsCreated, directoryMetadataSet: s.dirMetaSet,
                           deleted: s.deleted, extraneousLeft: extrasLeft, typeConflicts: plan.typeConflicts,
-                          skippedSpecial: plan.skippedSpecial.count, sourceChangedDuringCopy: s.sourceChangedDuringCopy),
+                          skippedSpecial: plan.skippedSpecial.count, renamed: s.renamed, sourceChangedDuringCopy: s.sourceChangedDuringCopy),
             direction: direction,
             errors: s.errors, warnings: s.warnings, skippedSpecial: plan.skippedSpecial.map { $0.relPath })
         end.reportHandled = true
@@ -740,7 +757,7 @@ final class FrameBuilder {
             }
             let phaseName: String
             switch s.phase {
-            case .removingConflicts: phaseName = "Removing replaced items"
+            case .removingConflicts: phaseName = "Renaming and removing replaced items"
             case .creatingDirectories: phaseName = "Creating directories"
             case .syncingFiles: phaseName = dryRun ? "Checking files (dry run)" : "Copying files"
             case .verifying: phaseName = "Verifying copies (reading them back)"

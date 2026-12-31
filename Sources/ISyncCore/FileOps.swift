@@ -339,6 +339,28 @@ public enum FileOps {
         }
     }
 
+    /// Gives an item another spelling of its name. Never replaces a different item that already has it
+    /// (possible on a case-sensitive destination).
+    static func respell(_ old: String, as new: String) throws {
+        var st = stat(), other = stat()
+        guard lstat(old, &st) == 0 else { throw FileOpError("rename") }
+        let taken = lstat(new, &other) == 0
+        if taken && (st.st_dev != other.st_dev || st.st_ino != other.st_ino) {
+            throw FileOpError("rename", "another item already has this name")
+        }
+        let flags = unlock(old)
+        // macOS renames a folder only if the folder itself is writable, too.
+        let mode = st.st_mode & 0o7777
+        let opened = (st.st_mode & S_IFMT) == S_IFDIR && mode & 0o200 == 0 && chmod(old, mode | 0o200) == 0
+        // The same item under both names: a plain rename. Otherwise the name must still be free.
+        var failed = taken ? rename(old, new) != 0 : renamex_np(old, new, UInt32(RENAME_EXCL)) != 0
+        if failed && !taken && errno == ENOTSUP { failed = rename(old, new) != 0 }
+        let failure = FileOpError("rename")
+        if opened { _ = chmod(failed ? old : new, mode) }
+        if let flags { _ = lchflags(failed ? old : new, flags) }
+        if failed { throw failure }
+    }
+
     public static func makeDirectory(_ path: String) throws {
         if mkdir(path, 0o755) != 0 {
             var st = stat()

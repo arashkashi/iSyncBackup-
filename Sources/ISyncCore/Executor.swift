@@ -84,6 +84,7 @@ public final class Executor {
             guard FileOps.removeLeftover(l.path, dryRun: options.dryRun) else { continue }
             stats.update { $0.leftoversRemoved += 1; $0.leftoverBytesRemoved += l.size }
         }
+        for a in plan.renames { if stopping { return false }; perform(a, index: -1, worker: 0) }
         for a in plan.preDeletes { if stopping { return false }; perform(a, index: -1, worker: 0) }
 
         stats.setPhase(.creatingDirectories)
@@ -171,6 +172,16 @@ public final class Executor {
         var outcome = ""
         do {
             switch a.kind {
+            case .rename:
+                outcome = "renamed (\(a.reason))"
+                if !options.dryRun {
+                    // Its folder already has the source's spelling; only the last part is still the old one.
+                    let folder = a.relPath.utf8.lastIndex(of: UInt8(ascii: "/")).map { String(a.relPath[...$0]) } ?? ""
+                    let old = destination.absolutePath(folder + a.dst!.name)
+                    try inWritableParent(a.relPath) { try FileOps.respell(old, as: dstPath) }
+                }
+                stats.update { $0.renamed += 1 }
+
             case .mkdir:
                 outcome = "mkdir"
                 if !options.dryRun { try inWritableParent(a.relPath) { try FileOps.makeDirectory(dstPath) } }
@@ -249,7 +260,7 @@ public final class Executor {
     }
 
     /// Operations that write to the parent folder; they fail when it is locked or read-only.
-    private static let parentOps: Set<String> = ["create temp file", "mkdir", "symlink", "remove old symlink", "unlink", "rmdir"]
+    private static let parentOps: Set<String> = ["create temp file", "mkdir", "symlink", "remove old symlink", "unlink", "rmdir", "rename"]
 
     /// Runs `body`; if it fails because the folder it writes to is locked (uchg) or read-only,
     /// opens that folder and tries once more. The planner has already scheduled the folder's own

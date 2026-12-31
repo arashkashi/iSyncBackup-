@@ -48,13 +48,14 @@ public struct Report: Codable {
         public var extraneousLeft: Int
         public var typeConflicts: Int
         public var skippedSpecial: Int
+        public var renamed: Int
         public var sourceChangedDuringCopy: Int
 
         public init(scannedSource: Int, scannedDestination: Int, unchangedFiles: Int, unchangedBytes: Int64,
                     unchangedSymlinks: Int, unchangedDirectories: Int, filesCopied: Int, bytesCopied: Int64,
                     filesUpdated: Int, hashedIdentical: Int, verified: Int, metadataUpdated: Int, symlinks: Int,
                     directoriesCreated: Int, directoryMetadataSet: Int, deleted: Int, extraneousLeft: Int,
-                    typeConflicts: Int, skippedSpecial: Int, sourceChangedDuringCopy: Int) {
+                    typeConflicts: Int, skippedSpecial: Int, renamed: Int, sourceChangedDuringCopy: Int) {
             self.scannedSource = scannedSource; self.scannedDestination = scannedDestination
             self.unchangedFiles = unchangedFiles; self.unchangedBytes = unchangedBytes
             self.unchangedSymlinks = unchangedSymlinks; self.unchangedDirectories = unchangedDirectories
@@ -63,6 +64,7 @@ public struct Report: Codable {
             self.symlinks = symlinks; self.directoriesCreated = directoriesCreated
             self.directoryMetadataSet = directoryMetadataSet; self.deleted = deleted; self.extraneousLeft = extraneousLeft
             self.typeConflicts = typeConflicts; self.skippedSpecial = skippedSpecial
+            self.renamed = renamed
             self.sourceChangedDuringCopy = sourceChangedDuringCopy
         }
     }
@@ -104,7 +106,7 @@ public struct Report: Codable {
                       counts: Counts(scannedSource: 0, scannedDestination: 0, unchangedFiles: 0, unchangedBytes: 0, unchangedSymlinks: 0,
                                      unchangedDirectories: 0, filesCopied: 0, bytesCopied: 0, filesUpdated: 0, hashedIdentical: 0, verified: 0,
                                      metadataUpdated: 0, symlinks: 0, directoriesCreated: 0, directoryMetadataSet: 0, deleted: 0,
-                                     extraneousLeft: 0, typeConflicts: 0, skippedSpecial: 0, sourceChangedDuringCopy: 0),
+                                     extraneousLeft: 0, typeConflicts: 0, skippedSpecial: 0, renamed: 0, sourceChangedDuringCopy: 0),
                       direction: DirectionCheck(), errors: [], warnings: [], skippedSpecial: [])
     }
 

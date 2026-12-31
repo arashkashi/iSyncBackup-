@@ -346,6 +346,37 @@ if hdiutil create -size 2m -fs HFS+ -volname isyncLog "$WORK/log-disk" -quiet &&
   check "a log on a full disk does not stop the backup" '[ $rc -eq 0 ] && diff -r "$WORK/log" "$WORK/log-bak" >/dev/null'
   hdiutil detach "$WORK/log-mnt" -quiet || hdiutil detach "$WORK/log-mnt" -force -quiet
 fi
+# Another spelling of the same name, on every kind of volume a backup may live on.
+SP="$WORK/sp"; mkdir -p "$SP/dir/sub"; echo r > "$SP/readme.md"; echo i > "$SP/dir/sub/in"; echo old > "$SP/dir/old"; ln -s t "$SP/link"
+echo l > "$SP/locked"; xattr -w user.tag red "$SP/readme.md"; chflags uchg "$SP/locked"
+names() { (cd "$1" && find . ! -name "._*" ! -name ".fseventsd*" ! -path "./.fseventsd/*" ! -name ".Trashes" | LC_ALL=C sort); }
+for fs in "APFS" "Case-sensitive APFS" "HFS+" "ExFAT"; do
+  hdiutil create -size 30m -fs "$fs" -volname isyncSP "$WORK/spd" -quiet && mkdir -p "$WORK/spm" \
+    && hdiutil attach "$WORK/spd.dmg" -mountpoint "$WORK/spm" -nobrowse -quiet || continue
+  rm -rf "$WORK/spw"; cp -Rp "$SP" "$WORK/spw"; B="$WORK/spm/bak"
+  run "$WORK/spw" "$B" >/dev/null
+  chflags nouchg "$WORK/spw/locked"
+  (cd "$WORK/spw" && mv readme.md README.md && mv dir DIR && mv DIR/sub DIR/Sub && mv link Link && mv locked Locked && rm DIR/old)
+  chflags uchg "$WORK/spw/Locked"
+  out="$(run --delete --yes "$WORK/spw" "$B")"; rc=$?
+  check "$fs: new spellings are taken over, not copied" '[ $rc -eq 0 ] && [ "$(names "$B")" = "$(names "$WORK/spw")" ] && echo "$out" | grep -q "copied 0 files" && [ "$(xattr -p user.tag "$B/README.md")" = red ]'
+  out="$(run "$WORK/spw" "$B")"; rc=$?
+  check "$fs: nothing is left to do after that"  '[ $rc -eq 0 ] && echo "$out" | grep -q "already mirrors source"'
+  chflags nouchg "$WORK/spw/Locked" "$B/Locked" 2>/dev/null
+  hdiutil detach "$WORK/spm" -quiet || hdiutil detach "$WORK/spm" -force -quiet
+  rm -f "$WORK/spd.dmg"
+done
+chflags nouchg "$SP/locked"
+
+mkdir -p "$WORK/tc/f"; echo precious > "$WORK/tc/f/data"; run "$WORK/tc" "$WORK/tc-bak" >/dev/null
+rm -r "$WORK/tc/f"; echo now-a-file > "$WORK/tc/f"; echo n > "$WORK/tc/new"
+out="$(run -n "$WORK/tc" "$WORK/tc-bak")"; rc=$?
+check "dry run: says what would not be backed up" '[ $rc -eq 0 ] && echo "$out" | grep -q "1 item(s) would NOT be backed up"'
+out="$(run "$WORK/tc" "$WORK/tc-bak")"; rc=$?
+check "a replaced folder stays without --delete" '[ $rc -eq 2 ] && [ -f "$WORK/tc-bak/f/data" ] && [ -f "$WORK/tc-bak/new" ] && echo "$out" | grep -q "NOT SYNCED"'
+out="$(run --delete --yes "$WORK/tc" "$WORK/tc-bak")"; rc=$?
+check "with --delete it is replaced"             '[ $rc -eq 0 ] && [ -f "$WORK/tc-bak/f" ]'
+
 touch "$WORK/log/$(printf 'x\033[2J\nSYNCED')"
 out="$(run -n "$WORK/log" "$WORK/log-bak")"
 check "control characters in names are made visible" 'echo "$out" | grep -q "x␛\[2J␊SYNCED"'
