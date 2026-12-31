@@ -35,6 +35,8 @@ public struct IgnoreRules {
         let rootOnly: Bool
         /// No wildcard: a plain comparison decides, much cheaper than fnmatch for every item.
         let literal: Bool
+        /// How a letter is stored matters to this pattern: it has an accented one, or "?" or "[".
+        let countsLetters: Bool
     }
 
     private var rules: [Rule] = []
@@ -51,10 +53,16 @@ public struct IgnoreRules {
         let anchored = p.hasPrefix("/")
         if anchored { p.removeFirst() }
         guard !p.isEmpty else { return }
+        p = p.precomposedStringWithCanonicalMapping
         rules.append(Rule(pattern: p, fullPath: p.contains("/"), dirOnly: dirOnly,
                           rootOnly: anchored && !p.contains("/"),
-                          literal: p.utf8.allSatisfy { $0 < 0x80 } && !p.contains(where: { "*?[\\".contains($0) })))
+                          literal: !p.contains(where: { "*?[\\".contains($0) }),
+                          countsLetters: p.contains("?") || p.contains("[") || !p.utf8.allSatisfy { $0 < 0x80 }))
+        _ = IgnoreRules.characterType
     }
+
+    /// Without this fnmatch works on bytes, and "?" does not match an "é" or a Persian letter.
+    private static let characterType: Void = { _ = setlocale(LC_CTYPE, "UTF-8") }()
 
     public mutating func add(contentsOf patterns: [String]) {
         for p in patterns { add(p) }
@@ -79,7 +87,10 @@ public struct IgnoreRules {
             if r.dirOnly && !isDirectory { continue }
             if r.rootOnly && relPath.utf8.count != name.utf8.count { continue }
             let subject = r.fullPath ? relPath : name
-            if r.literal ? r.pattern == subject : fnmatch(r.pattern, subject, 0) == 0 { return true }
+            // (Swift's "==" already takes both ways to store an accented letter for equal.)
+            if r.literal { if r.pattern == subject { return true }; continue }
+            let ascii = !r.countsLetters || subject.utf8.allSatisfy { $0 < 0x80 }
+            if fnmatch(r.pattern, ascii ? subject : subject.precomposedStringWithCanonicalMapping, 0) == 0 { return true }
         }
         return false
     }

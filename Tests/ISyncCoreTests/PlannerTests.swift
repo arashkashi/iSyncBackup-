@@ -222,6 +222,21 @@ final class PlannerTests: XCTestCase {
         XCTAssertFalse(IgnoreRules(patterns: ["/*.tmp"]).matches(relPath: "a/n.tmp", name: "n.tmp", isDirectory: false))
     }
 
+    /// macOS stores "ü" as one letter or as "u" plus dots, depending on the program that made the name.
+    func testExcludePatternsMatchAccentedAndPersianLetters() {
+        for (pattern, name) in [("Übung", "Übung"), ("آرشیو", "آرشیو"), ("*Übung*", "alte Übung 2"), ("caf?.txt", "café.txt"),
+                                ("caf[éè].txt", "café.txt"), ("????", "کتاب"), ("Fotos/Ü*", "Fotos/Übung"), ("caf*", "café")] {
+            let r = IgnoreRules(patterns: [pattern]), typed = IgnoreRules(patterns: [pattern.decomposedStringWithCanonicalMapping])
+            for n in [name.precomposedStringWithCanonicalMapping, name.decomposedStringWithCanonicalMapping] {
+                let last = (n as NSString).lastPathComponent
+                XCTAssertTrue(r.matches(relPath: n, name: last, isDirectory: false), "\(pattern) \(Array(n.unicodeScalars).count)")
+                if !pattern.contains("[") { XCTAssertTrue(typed.matches(relPath: n, name: last, isDirectory: false), "typed decomposed: \(pattern)") }
+            }
+        }
+        XCTAssertFalse(IgnoreRules(patterns: ["Übung", "caf?.txt", "caf[ab].txt"]).matches(relPath: "Ubung", name: "Ubung", isDirectory: false))
+        XCTAssertFalse(IgnoreRules(patterns: ["cafe.txt", "caf[ab].txt"]).matches(relPath: "café.txt", name: "café.txt", isDirectory: false))
+    }
+
     func testIgnoreFileFromWindowsOrWithOddBytesStillWorks() throws {
         let path = NSTemporaryDirectory() + "isyncignore-" + UUID().uuidString
         defer { try? FileManager.default.removeItem(atPath: path) }
