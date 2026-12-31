@@ -158,6 +158,8 @@ echo "7) safety: refuse to delete most of the destination; refuse nested source"
 mkdir -p "$WORK/small-src" "$WORK/big-dst"; for i in $(seq 1 120); do echo $i > "$WORK/big-dst/f$i"; done
 out="$(run --delete --yes "$WORK/small-src" "$WORK/big-dst")"; rc=$?
 check "refuses (exit 1)"                         '[ $rc -eq 1 ] && echo "$out" | grep -q Refusing'
+out="$(run -n -q --delete "$WORK/small-src" "$WORK/big-dst")"; rc=$?
+check "a dry run says that it would refuse"      '[ $rc -eq 0 ] && echo "$out" | grep -q "REFUSE.*120 of 120"'
 check "nothing deleted"                          '[ "$(ls "$WORK/big-dst" | wc -l)" -eq 120 ]'
 out="$(run --delete --yes --force "$WORK/small-src" "$WORK/big-dst")"; rc=$?
 check "--force allows it"                        '[ $rc -eq 0 ] && [ -z "$(ls "$WORK/big-dst")" ]'

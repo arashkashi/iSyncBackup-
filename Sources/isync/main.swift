@@ -368,9 +368,10 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
     }
 
     // --- Deletion safety gate -----------------------------------------------------------------
+    let deletesTooMuch = plan.deleteCount > 0 && !opts.force && destTree.count >= 100 && plan.deleteCount * 4 > destTree.count
     if !opts.dryRun && plan.deleteCount > 0 {
         end.reason = "refused to delete \(Format.count(plan.deleteCount)) of \(Format.count(destTree.count)) destination items"
-        if !opts.force && destTree.count >= 100 && plan.deleteCount * 4 > destTree.count {
+        if deletesTooMuch {
             term.log(term.red("✖ Refusing: ") + "this would delete \(Format.count(plan.deleteCount)) of \(Format.count(destTree.count)) destination items "
                      + "(\(plan.deleteCount * 100 / destTree.count)%). If the source is really that different, re-run with --force.")
             return 1
@@ -551,6 +552,10 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
                                : "DRY RUN — \(Format.count(plan.totalActions)) action(s) would be performed. Nothing was changed."
         if !plan.blocked.isEmpty {
             verdict = "DRY RUN — \(Format.count(plan.totalActions)) action(s) would be performed, but \(Format.count(plan.blocked.count)) item(s) would NOT be backed up (see above). Nothing was changed."
+        }
+        if deletesTooMuch {
+            verdict += " The real run will REFUSE to start: it would delete \(Format.count(plan.deleteCount)) of \(Format.count(destTree.count)) destination items"
+                + " (\(plan.deleteCount * 100 / destTree.count)%). Check that the source is complete; if it is, add --force."
         }
         exitCode = 0
         term.log(term.cyan(term.bold("● " + verdict)))
