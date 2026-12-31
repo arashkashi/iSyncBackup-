@@ -163,6 +163,24 @@ final class ExecutorTests: XCTestCase {
         XCTAssertEqual(snap.warnings.count, 1)
     }
 
+    /// A renamed folder whose drive was ejected before it was read: what was in it is unknown, so
+    /// anything due for deletion may be its old copy.
+    func testNothingIsDeletedWhenAFolderVanishedDuringTheScan() throws {
+        write(src + "/keep", "k")
+        try FileManager.default.createDirectory(atPath: src + "/new-dir", withIntermediateDirectories: true)
+        write(dst + "/old-dir/photo", "precious")
+        let scanner = Scanner(options: ScanOptions())
+        let s = scanner.scan(root: src, foldKeys: true), d = scanner.scan(root: dst, foldKeys: true)
+        s.vanished.insert("new-dir")
+        var o = PlanOptions()
+        o.deleteExtraneous = true
+        let (snap, ok) = run(Planner.plan(source: s, destination: d, options: o), s, d)
+        XCTAssertTrue(ok)
+        XCTAssertTrue(exists(dst + "/old-dir/photo"))
+        XCTAssertEqual(snap.deletesHeld, 2)
+        XCTAssertEqual(snap.deleted, 0)
+    }
+
     /// Temporary files come and go in a folder that is in use; they must not stop every deletion.
     func testAnUnrelatedFileThatVanishedDoesNotHoldDeletions() throws {
         write(src + "/keep", "k")

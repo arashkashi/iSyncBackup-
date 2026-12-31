@@ -6,7 +6,7 @@ from the destination and SHA-256-checked before the tool says SYNCED.** A modern
 `rsync -a` on macOS — preserves Finder tags, extended attributes, resource forks, permissions and
 nanosecond timestamps on APFS — built in Swift with zero dependencies.
 
-![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-172%20unit%20%2B%20139%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-173%20unit%20%2B%20139%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -437,7 +437,7 @@ too, without copying it again.
   file to copy and one to delete; if the copy fails (say, the source disk is failing), the old copy may
   be the only good one. The next run that copies everything deletes the rest; leave out a file that can
   never be read with `--exclude`. For a file that disappeared during the run this applies only if one of
-  the deletions has its size and date. A full backup drive is no reason to hold back: there, deleting
+  the deletions has its size and date; for a folder that disappeared before it was read, always. A full backup drive is no reason to hold back: there, deleting
   makes the room the next run needs.
 * A drive that is disconnected during the scan or the copy stops the run with one clear error. Its
   files are never taken for deleted ones.
@@ -552,7 +552,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 
 ## Testing
 
-* `swift test` — 172 unit tests: the scanner (the bulk and portable read paths, and serial vs
+* `swift test` — 173 unit tests: the scanner (the bulk and portable read paths, and serial vs
   parallel at 2/4/8/16 workers, must produce byte-identical trees — this is what lets the scan be
   made faster without changing a single copy decision), the planner (case folding, mtime windows, type conflicts,
   delete ordering, flag masking, ignore rules), the two-pass copy (verification failure removes

@@ -141,10 +141,11 @@ public final class Executor {
     /// dying), so then nothing is deleted. A later run that backs up everything does it.
     ///
     /// Files that vanished during the run count only if a deletion could be their old copy (same size
-    /// and date): in a folder that is in use, temporary files come and go all the time.
+    /// and date): in a folder that is in use, temporary files come and go all the time. Of a folder that
+    /// vanished before it was read nobody knows what it held, so that always counts.
     private func mustHoldDeletions() -> Bool {
         unsavedLock.lock(); defer { unsavedLock.unlock() }
-        if copyFailed { return true }
+        if copyFailed || !plan.vanished.isEmpty { return true }
         guard !vanishedFiles.isEmpty else { return false }
         let old = Dictionary(grouping: plan.postDeletes.compactMap { $0.dst }.filter { $0.kind == .file }, by: { $0.size })
         // (2 s: the coarsest dates a volume stores.)
