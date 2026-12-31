@@ -48,6 +48,11 @@ public final class Executor {
     private let pendingLock = NSLock()
     private var pending: [Pending] = []
     private var deletesApproved = true
+    private let unsavedLock = NSLock()
+    /// Something in the source could not be backed up, see `mustHoldDeletions`.
+    private var copyFailed = false
+    /// Source files that were gone when their turn came.
+    private var vanishedFiles: [Entry] = []
     /// `--compare hash`: attributes are compared too, not only when something else changed.
     private var hashAudit: Bool { plan.audit }
     /// Folders that could not be deleted because of excluded items inside (relative paths).
@@ -100,7 +105,10 @@ public final class Executor {
         finalizeCopies()
         if stopping { noteUnfinalized(); return false }
 
-        if !plan.postDeletes.isEmpty, !options.dryRun, let confirm = options.confirmDeletions {
+        if !plan.postDeletes.isEmpty, !options.dryRun, mustHoldDeletions() {
+            stats.update { $0.deletesHeld = plan.postDeletes.count; $0.deletesPending = 0; $0.actionsDone += plan.postDeletes.count }
+            deletesApproved = false
+        } else if !plan.postDeletes.isEmpty, !options.dryRun, let confirm = options.confirmDeletions {
             stats.setPhase(.confirming)
             if !confirm() {
                 stats.update { $0.deletesSkipped = plan.postDeletes.count; $0.actionsDone += plan.postDeletes.count }
@@ -126,6 +134,35 @@ public final class Executor {
         // disappeared while deleting would pass for synced.
         stopIfDriveIsGone()
         return !stopping
+    }
+
+    /// A file renamed or moved in the source is a new file to copy and an old one to delete. If the
+    /// copy failed, the old one may be the only good copy there is (think of a source disk that is
+    /// dying), so then nothing is deleted. A later run that backs up everything does it.
+    ///
+    /// Files that vanished during the run count only if a deletion could be their old copy (same size
+    /// and date): in a folder that is in use, temporary files come and go all the time.
+    private func mustHoldDeletions() -> Bool {
+        unsavedLock.lock(); defer { unsavedLock.unlock() }
+        if copyFailed { return true }
+        guard !vanishedFiles.isEmpty else { return false }
+        let old = Dictionary(grouping: plan.postDeletes.compactMap { $0.dst }.filter { $0.kind == .file }, by: { $0.size })
+        // (2 s: the coarsest dates a volume stores.)
+        return vanishedFiles.contains { f in (old[f.size] ?? []).contains { Planner.mtimeClose($0.mtime, f.mtime, window: 2) } }
+    }
+
+    /// Notes that a source item did not get into the backup.
+    private func noteUnsaved(_ a: Action, vanished: Bool, error: Error) {
+        guard let src = a.src, [.copy, .hashCompare, .symlink].contains(a.kind) else { return }
+        unsavedLock.lock(); defer { unsavedLock.unlock() }
+        if vanished {
+            if src.kind == .file { vanishedFiles.append(src) }
+        } else if let e = error as? FileOpError, e.code == ENOSPC || e.code == EDQUOT {
+            // The backup is full, nothing is wrong with the source. Deleting is what makes room:
+            // without it, no later run could finish either.
+        } else {
+            copyFailed = true
+        }
     }
 
     /// After a failure: if a whole side is gone, every remaining action would fail too — or, with
@@ -241,7 +278,9 @@ public final class Executor {
         } catch {
             stopIfDriveIsGone()
             if stopping { return }
-            if a.src != nil && sourceVanished(srcPath) {
+            let vanished = a.src != nil && sourceVanished(srcPath)
+            noteUnsaved(a, vanished: vanished, error: error)
+            if vanished {
                 // The source changed under us. Not a backup failure: the next scan will see the
                 // current state. Reported as a warning (exit 3), like "modified during the run".
                 outcome = "source vanished during the run"
@@ -427,7 +466,9 @@ public final class Executor {
             } catch {
                 self.stopIfDriveIsGone()
                 if self.stopping { return }
-                if self.sourceVanished(srcPath) {
+                let vanished = self.sourceVanished(srcPath)
+                self.noteUnsaved(a, vanished: vanished, error: error)
+                if vanished {
                     self.stats.update { $0.sourceChangedDuringCopy += 1 }
                     self.stats.warning(SyncError(path: a.relPath, op: "verify", message: "source no longer exists (removed during the run); run again"))
                 } else {

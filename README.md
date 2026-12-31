@@ -6,7 +6,7 @@ from the destination and SHA-256-checked before the tool says SYNCED.** A modern
 `rsync -a` on macOS — preserves Finder tags, extended attributes, resource forks, permissions and
 nanosecond timestamps on APFS — built in Swift with zero dependencies.
 
-![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-169%20unit%20%2B%20136%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-172%20unit%20%2B%20139%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -400,7 +400,8 @@ Honest limits:
    a minute old and no other run is writing them. If the source was modified during the run, the copy
    is dated one day too early on purpose, the run ends with a warning (exit 3), and the next run
    compares the file again and picks up the new version.
-4. **Deletions** (only with `--delete`, and only after you have answered the question).
+4. **Deletions** (only with `--delete`, only after you have answered the question,
+   and not at all if part of the source could not be backed up).
 5. **Verdict** + optional JSON report (`--report run.json`) listing every error and every count.
 
 Names are matched the way the volume matches them: on case-insensitive APFS/HFS+ (the default),
@@ -432,6 +433,12 @@ too, without copying it again.
   connected) stops the run: without its rules, `--delete` would remove items they protect.
 * `--delete` is also refused when the source scan had errors, since "missing from the source"
   cannot be trusted then.
+* Extra items are not deleted when something in the source could not be backed up. A file you renamed is one
+  file to copy and one to delete; if the copy fails (say, the source disk is failing), the old copy may
+  be the only good one. The next run that copies everything deletes the rest; leave out a file that can
+  never be read with `--exclude`. For a file that disappeared during the run this applies only if one of
+  the deletions has its size and date. A full backup drive is no reason to hold back: there, deleting
+  makes the room the next run needs.
 * A drive that is disconnected during the scan or the copy stops the run with one clear error. Its
   files are never taken for deleted ones.
 * If the copy needs more space than the destination has free, you are told before it starts (and
@@ -501,7 +508,8 @@ is lifted in the backup only when macOS refuses the change, and the source's lis
 ### Is `--delete` safe?
 
 It is opt-in. It lists what would go, does all the copying first, and only then asks; "no" keeps
-the items and the run still completes. It refuses outright to delete more than 25 % of the
+the items and the run still completes. If part of the source could not be backed up, the
+items are kept. It refuses outright to delete more than 25 % of the
 destination (the "source drive was not mounted" accident) unless you pass `--force`. A file
 replaced by a folder is handled without `--delete`, since that is an update, not a removal. The other way
 round, a folder in the backup that still holds files is only replaced with `--delete` (together with the
@@ -544,7 +552,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 
 ## Testing
 
-* `swift test` — 169 unit tests: the scanner (the bulk and portable read paths, and serial vs
+* `swift test` — 172 unit tests: the scanner (the bulk and portable read paths, and serial vs
   parallel at 2/4/8/16 workers, must produce byte-identical trees — this is what lets the scan be
   made faster without changing a single copy decision), the planner (case folding, mtime windows, type conflicts,
   delete ordering, flag masking, ignore rules), the two-pass copy (verification failure removes
@@ -558,7 +566,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
   paths, the folder list while typing a path, warnings kept in a small window).
 * `swift test --filter ScanPerformanceTests` — prints the scan speedup over the original
   implementation and fails if it ever regresses below 1.5x.
-* `scripts/smoke-test.sh` — 136 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
+* `scripts/smoke-test.sh` — 139 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
   symlinks (relative, dangling, retargeted), unicode names, empty files/dirs, FIFOs, immutable
   files, same-size edits, touch-only changes, type changes in both directions, extraneous items with
   and without `--delete`, silent-corruption detection in audit mode, unreadable files, every

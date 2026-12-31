@@ -53,6 +53,8 @@ public final class Stats {
         public var deletesPending = 0
         /// Extraneous deletions the user declined at the prompt.
         public var deletesSkipped = 0
+        /// Extraneous deletions not done because something could not be backed up; see `Executor.mustHoldDeletions`.
+        public var deletesHeld = 0
         /// Folders not deleted because they hold items the exclusions leave alone.
         public var keptForExcluded = 0
         /// Unfinished temp files of earlier, killed runs that were removed.

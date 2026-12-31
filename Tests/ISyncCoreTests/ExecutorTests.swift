@@ -117,6 +117,65 @@ final class ExecutorTests: XCTestCase {
         XCTAssertEqual(snap.deleted, 1)
     }
 
+    /// Renamed in the source and unreadable there: what the backup has under the old name is the only good copy.
+    func testNothingIsDeletedWhenACopyFailed() throws {
+        write(src + "/photo-renamed", "precious")
+        write(dst + "/photo", "precious")
+        write(dst + "/old-dir/inner.txt", "inner")
+        chmod(src + "/photo-renamed", 0)
+        let (plan, s, d) = makePlan()
+        var asked = 0
+        let (snap, ok) = run(plan, s, d) { o in o.confirmDeletions = { asked += 1; return true } }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(asked, 0, "nothing will be deleted, so there is nothing to ask")
+        XCTAssertTrue(exists(dst + "/photo"))
+        XCTAssertTrue(exists(dst + "/old-dir/inner.txt"))
+        XCTAssertEqual(snap.deleted, 0)
+        XCTAssertEqual(snap.deletesHeld, 3)
+        XCTAssertEqual(snap.deletesSkipped, 0, "that is for a \"no\" from the user")
+        XCTAssertEqual(snap.actionsDone, snap.actionsTotal)
+        XCTAssertEqual(snap.errors.count, 1)
+
+        chmod(src + "/photo-renamed", 0o644)
+        let (plan2, s2, d2) = makePlan()
+        let (snap2, _) = run(plan2, s2, d2)   // no question: as with --yes
+        XCTAssertFalse(exists(dst + "/photo"), "once everything is backed up, the deletion happens")
+        XCTAssertEqual(snap2.deletesHeld, 0)
+        XCTAssertTrue(snap2.errors.isEmpty)
+    }
+
+    /// The drive with the renamed file was ejected during the run: only a warning, but the old copy must stay.
+    func testOldCopyOfAFileThatVanishedDuringTheRunIsKept() throws {
+        write(src + "/keep", "k")
+        write(src + "/new-name", "precious")
+        write(dst + "/old-name", "precious")
+        var st = stat()
+        XCTAssertEqual(lstat(src + "/new-name", &st), 0)
+        var times = [st.st_mtimespec, st.st_mtimespec]
+        XCTAssertEqual(utimensat(AT_FDCWD, dst + "/old-name", &times, 0), 0)
+        let (plan, s, d) = makePlan()
+        unlink(src + "/new-name")
+        let (snap, ok) = run(plan, s, d)
+        XCTAssertTrue(ok)
+        XCTAssertTrue(exists(dst + "/old-name"))
+        XCTAssertEqual(snap.deletesHeld, 1)
+        XCTAssertTrue(snap.errors.isEmpty)
+        XCTAssertEqual(snap.warnings.count, 1)
+    }
+
+    /// Temporary files come and go in a folder that is in use; they must not stop every deletion.
+    func testAnUnrelatedFileThatVanishedDoesNotHoldDeletions() throws {
+        write(src + "/keep", "k")
+        write(src + "/cache.tmp", "temporary data")
+        write(dst + "/extra", "x")
+        let (plan, s, d) = makePlan()
+        unlink(src + "/cache.tmp")
+        let (snap, _) = run(plan, s, d)
+        XCTAssertFalse(exists(dst + "/extra"))
+        XCTAssertEqual(snap.deleted, 1)
+        XCTAssertEqual(snap.deletesHeld, 0)
+    }
+
     func testSourceRemovedDuringRunIsAWarningNotAnError() throws {
         write(src + "/gone-dir/inner.txt", "x")
         write(src + "/gone-file.txt", "y")

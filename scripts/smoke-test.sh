@@ -128,6 +128,18 @@ out="$("$ISYNC" --no-color --delete "$SRC" "$DST" 2>&1 < /dev/null)"; rc=$?
 check "no stdin: nothing asked, exit 0"          '[ $rc -eq 0 ]'
 
 echo
+echo "4c) a renamed file that cannot be copied: its old copy is not deleted"
+M="$WORK/moved"; mkdir -p "$M/src"; echo precious > "$M/src/photo"; echo k > "$M/src/keep"
+run "$M/src" "$M/dst" >/dev/null
+mv "$M/src/photo" "$M/src/renamed"; chmod 000 "$M/src/renamed"
+out="$(run --delete --yes "$M/src" "$M/dst")"; rc=$?
+check "exit 2, the old copy stays"               '[ $rc -eq 2 ] && [ -f "$M/dst/photo" ]'
+check "and the run says why"                     'echo "$out" | grep -q "Extra items were kept (1)" && echo "$out" | grep -q "extra items were not deleted; fix" && ! echo "$out" | grep -qE "at your request|no --delete"'
+chmod 644 "$M/src/renamed"
+out="$(run --delete --yes "$M/src" "$M/dst")"; rc=$?
+check "readable again: copied, then deleted"     '[ $rc -eq 0 ] && [ -f "$M/dst/renamed" ] && [ ! -e "$M/dst/photo" ]'
+
+echo
 echo "5) type changes: file→dir, dir→file, symlink→file"
 rm "$SRC/docs/new.txt"; mkdir "$SRC/docs/new.txt"; echo "inside" > "$SRC/docs/new.txt/inner"
 rm -rf "$SRC/empty-dir"; echo "now a file" > "$SRC/empty-dir"

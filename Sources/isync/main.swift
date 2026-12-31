@@ -490,7 +490,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
     // --- Summary & verdict --------------------------------------------------------------------
     let s = stats.snapshot
     let elapsed = s.elapsed
-    let extrasLeft = plan.extraneous + s.deletesSkipped + s.keptForExcluded
+    let extrasLeft = plan.extraneous + s.deletesSkipped + s.deletesHeld + s.keptForExcluded
     if listActions { term.log("") }
     if let changes, !changes.isEmpty {
         term.log(term.bold("Changes by folder"))
@@ -514,7 +514,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         if s.deleted > 0 { lines.append("\(Format.count(s.deleted)) items \(would ? "would be deleted" : "deleted")") }
         if s.leftoversRemoved > 0 { lines.append("\(would ? "would remove" : "removed") \(Format.count(s.leftoversRemoved)) unfinished temporary files (\(Format.bytes(s.leftoverBytesRemoved))) left by an interrupted run") }
         if s.keptForExcluded > 0 { lines.append(term.yellow("\(Format.count(s.keptForExcluded)) folders not deleted: they still hold items that are excluded from this backup")) }
-        if extrasLeft > s.keptForExcluded { lines.append(term.yellow("\(Format.count(extrasLeft - s.keptForExcluded)) extra items remain in the destination" + (s.deletesSkipped > 0 ? " (kept at your request)" : " (no --delete)"))) }
+        if extrasLeft > s.keptForExcluded { lines.append(term.yellow("\(Format.count(extrasLeft - s.keptForExcluded)) extra items remain in the destination" + (s.deletesHeld > 0 ? " (not deleted, see below)" : s.deletesSkipped > 0 ? " (kept at your request)" : " (no --delete)"))) }
         lines.append("elapsed \(Format.duration(elapsed))" + (s.bytesCopied > 0 && elapsed > 0 && !would ? " · \(Format.rate(Double(s.bytesCopied) / elapsed)) effective" : ""))
         term.log(term.bold("Summary  ") + lines.joined(separator: "\n         "))
     }
@@ -528,6 +528,12 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         term.log("")
         for e in s.errors.prefix(50) { term.log(term.red("  error: ") + visible(e.description)) }
         if s.errors.count > 50 { term.log(term.red("  … and \(s.errors.count - 50) more errors (see --report)")) }
+    }
+    if s.deletesHeld > 0 {
+        term.log("")
+        term.log(term.yellow("Extra items were kept (\(Format.count(s.deletesHeld))): ") + "some of the source could not be backed up, and what was due for deletion")
+        term.log("may be the only good copy of it (a file that was renamed or moved). The next run without such a problem deletes it;")
+        term.log("a source file that can never be read can be left out with --exclude.")
     }
     term.log("")
 
@@ -544,7 +550,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         exitCode = 130
         term.log(term.red(term.bold("✖ " + verdict)))
     } else if !s.errors.isEmpty {
-        verdict = "NOT SYNCED — \(s.errors.count) error(s). Everything else was applied; fix the errors above and run again."
+        verdict = "NOT SYNCED — \(s.errors.count) error(s). \(s.deletesHeld > 0 ? "Everything else was copied, but extra items were not deleted" : "Everything else was applied"); fix the errors above and run again."
         exitCode = 2
         term.log(term.red(term.bold("✖ " + verdict)))
     } else if opts.dryRun {
@@ -560,7 +566,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         exitCode = 0
         term.log(term.cyan(term.bold("● " + verdict)))
     } else if !s.warnings.isEmpty {
-        verdict = "SYNCED WITH WARNINGS — \(s.warnings.count) item(s) changed or disappeared in the source during the run. Run again to capture the current state."
+        verdict = "SYNCED WITH WARNINGS — \(s.warnings.count) item(s) changed or disappeared in the source during the run\(s.deletesHeld > 0 ? ", so extra items were not deleted" : ""). Run again to capture the current state."
         exitCode = 3
         term.log(term.yellow(term.bold("▲ " + verdict)))
     } else {
