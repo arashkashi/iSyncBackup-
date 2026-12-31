@@ -36,6 +36,7 @@ public enum FileOps {
     /// Hash a whole file. `progress` receives bytes read per chunk.
     public static func hashFile(_ path: String, buffer: UnsafeMutableRawPointer, noCache: Bool = true,
                                 cancelled: () -> Bool, progress: (Int) -> Void) throws -> (SHA256Digest, Int64) {
+        try expectFile(path)
         let fd = open(path, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { throw FileOpError("open") }
         defer { close(fd) }
@@ -55,6 +56,15 @@ public enum FileOps {
             progress(n)
         }
         return (hasher.finalize(), total)
+    }
+
+    /// Opening a pipe waits for someone to write to it, possibly forever: what was a file when it was
+    /// scanned may be one by now.
+    private static func expectFile(_ path: String) throws {
+        var st = stat()
+        if lstat(path, &st) == 0, (st.st_mode & S_IFMT) != S_IFREG {
+            throw FileOpError("open", "no longer a regular file; run again")
+        }
     }
 
     private static func writeAll(_ fd: Int32, _ buf: UnsafeRawPointer, _ count: Int) throws {
@@ -126,6 +136,7 @@ public enum FileOps {
     public static func copyData(from src: String, to dst: String, existing: Entry?,
                                 buffer: UnsafeMutableRawPointer, cancelled: () -> Bool,
                                 progress: (_ sourceBytes: Int, _ ioBytes: Int) -> Void) throws -> (SHA256Digest, Int64) {
+        try expectFile(src)
         let sfd = open(src, O_RDONLY | O_NOFOLLOW)
         guard sfd >= 0 else { throw FileOpError("open source") }
         defer { close(sfd) }

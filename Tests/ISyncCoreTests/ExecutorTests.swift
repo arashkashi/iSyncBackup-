@@ -349,4 +349,19 @@ final class ExecutorTests: XCTestCase {
         XCTAssertEqual(Set((try? FileManager.default.subpathsOfDirectory(atPath: dst)) ?? []), ["Locked", "Locked/A", "ro", "ro/In", "ro/In/B"])
         XCTAssertEqual(flags(dst + "/Locked") & UInt32(UF_IMMUTABLE), UInt32(UF_IMMUTABLE))
     }
+    // MARK: a file that became a pipe after the scan
+
+    func testSourceFileReplacedByAPipeDoesNotHangTheRun() {
+        write(src + "/new", "new"); write(src + "/changed", "1"); write(dst + "/changed", "2")
+        let (p, s, d) = makePlan()
+        for n in ["/new", "/changed"] { unlink(src + n); XCTAssertEqual(mkfifo(src + n, 0o600), 0) }
+        let finished = expectation(description: "the run ends")
+        DispatchQueue.global().async {
+            let (snap, _) = self.run(p, s, d)
+            XCTAssertEqual(snap.errors.count, 2)
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 10)
+        XCTAssertTrue(exists(dst + "/changed")); XCTAssertFalse(exists(dst + "/new"))
+    }
 }
