@@ -820,7 +820,7 @@ final class Wizard {
             switch id {
             case 100: return "The destination holds other things. A folder named after the source keeps the backup separate, so Mirror can never touch them."
             case 0: return o.delete
-                ? "Items that exist only in the backup are listed, and you are asked before anything is deleted (after copying and verifying)."
+                ? "Items that exist only in the backup are listed, and you are asked before they are deleted (after copying and verifying). A folder that became a file or link is replaced without asking."
                 : "Nothing is ever deleted from the backup. Files you deleted in the source stay in the backup."
             case 1: switch check {
                 case .quick: return "Files with the same size and time are trusted; new and changed files are copied and read back to verify."

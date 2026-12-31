@@ -89,7 +89,7 @@ final class AdvisorTests: XCTestCase {
         XCTAssertFalse(s.dryRunFirst, "a known pair needs no dry run")
         XCTAssertEqual(s.previous, h[0])
         XCTAssertTrue(has(s, .info, "3 days ago, SYNCED"))
-        XCTAssertTrue(has(s, .info, "you are asked before anything is deleted"))
+        XCTAssertTrue(has(s, .info, "you are asked before they are deleted"))
     }
 
     func testDryRunsDoNotCountAsPreviousBackup() {

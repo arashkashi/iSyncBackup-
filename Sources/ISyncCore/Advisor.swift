@@ -198,7 +198,7 @@ public enum Advisor {
             note(.warning, "\(source.fsType) → \(destination.fsType): this filesystem cannot store all macOS metadata. Permissions are not compared and times are compared within 2 s.")
         }
         if s.delete {
-            note(.info, "Mirror mode (--delete): items that exist only in the destination are listed, and you are asked before anything is deleted.")
+            note(.info, "Mirror mode (--delete): items that exist only in the destination are listed, and you are asked before they are deleted. A folder that became a file or link in the source is replaced without asking.")
         }
         return s
     }

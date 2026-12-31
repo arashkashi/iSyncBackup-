@@ -100,6 +100,11 @@ public struct Plan {
     public var deleteBytes: Int64 {
         (preDeletes + postDeletes).reduce(0) { $0 + ($1.dst?.size ?? 0) }
     }
+    /// The deletions that make room for a file or link and take files with them.
+    public var replacedFolders: [Action] {
+        guard preDeletes.contains(where: { $0.reason == "inside replaced directory" && $0.dst?.kind != .directory }) else { return [] }
+        return preDeletes.filter { $0.dst?.kind == .directory || $0.reason == "inside replaced directory" }
+    }
     public var workBytesTotal: Int64 { fileActions.reduce(0) { $0 + $1.workBytes } }
     public var bytesToCopy: Int64 {
         fileActions.reduce(0) { $0 + ($1.kind == .copy ? ($1.src?.size ?? 0) : 0) }

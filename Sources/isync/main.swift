@@ -297,6 +297,13 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         if plan.typeConflicts > 0 {
             term.log(term.yellow("         \(plan.typeConflicts) path(s) changed type (file/directory/symlink) and will be replaced"))
         }
+        let replaced = plan.replacedFolders
+        if !replaced.isEmpty {
+            let lines = DeletionSummary(replaced).lines
+            term.log(term.red("         ▲ \(Format.count(lines.count)) folder(s) \(opts.dryRun ? "would be" : "are") deleted with everything in them before copying, because the source now has a file or link in their place (--delete; not asked separately):"))
+            for line in lines.prefix(30) { term.log("           " + line) }
+            if lines.count > 30 { term.log(term.dim("           … and \(Format.count(lines.count - 30)) more (a dry run lists every path)")) }
+        }
         if !plan.blocked.isEmpty {
             term.log(term.yellow("         ▲ \(Format.count(plan.blocked.count)) item(s) cannot be backed up: a folder with files in it has the same name in the destination, and is kept without --delete:"))
             for e in plan.blocked.prefix(10) { term.log("           " + visible(e.relPath)) }
@@ -369,9 +376,6 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
             // Show the list now so it can be reviewed while the copying runs; the question itself is
             // asked by the executor right before the deletions would happen, after all copying and
             // verification — so a slow answer never holds up the real work.
-            if plan.typeConflicts > 0 {
-                term.log(term.yellow("  \(plan.typeConflicts) path(s) changed type and will be replaced either way (that is an update, not a deletion)."))
-            }
             let extra = plan.postDeletes.count
             let extraBytes = plan.postDeletes.reduce(0) { $0 + ($1.dst?.size ?? 0) }
             term.log(term.bold("  \(Format.count(extra)) item(s) (\(Format.bytes(extraBytes))) exist only in the destination:"))

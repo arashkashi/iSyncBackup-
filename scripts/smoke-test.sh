@@ -350,8 +350,8 @@ fi
 SP="$WORK/sp"; mkdir -p "$SP/dir/sub"; echo r > "$SP/readme.md"; echo i > "$SP/dir/sub/in"; echo old > "$SP/dir/old"; ln -s t "$SP/link"
 echo l > "$SP/locked"; xattr -w user.tag red "$SP/readme.md"; chflags uchg "$SP/locked"
 names() { (cd "$1" && find . ! -name "._*" ! -name ".fseventsd*" ! -path "./.fseventsd/*" ! -name ".Trashes" | LC_ALL=C sort); }
-for fs in "APFS" "Case-sensitive APFS" "HFS+" "ExFAT"; do
-  hdiutil create -size 30m -fs "$fs" -volname isyncSP "$WORK/spd" -quiet && mkdir -p "$WORK/spm" \
+for fs in "APFS" "Case-sensitive APFS" "HFS+" "ExFAT" "MS-DOS"; do
+  hdiutil create -size 40m -fs "$fs" -volname isyncSP "$WORK/spd" -quiet && mkdir -p "$WORK/spm" \
     && hdiutil attach "$WORK/spd.dmg" -mountpoint "$WORK/spm" -nobrowse -quiet || continue
   rm -rf "$WORK/spw"; cp -Rp "$SP" "$WORK/spw"; B="$WORK/spm/bak"
   run "$WORK/spw" "$B" >/dev/null
@@ -375,7 +375,7 @@ check "dry run: says what would not be backed up" '[ $rc -eq 0 ] && echo "$out" 
 out="$(run "$WORK/tc" "$WORK/tc-bak")"; rc=$?
 check "a replaced folder stays without --delete" '[ $rc -eq 2 ] && [ -f "$WORK/tc-bak/f/data" ] && [ -f "$WORK/tc-bak/new" ] && echo "$out" | grep -q "NOT SYNCED"'
 out="$(run --delete --yes "$WORK/tc" "$WORK/tc-bak")"; rc=$?
-check "with --delete it is replaced"             '[ $rc -eq 0 ] && [ -f "$WORK/tc-bak/f" ]'
+check "with --delete it is replaced, and listed" '[ $rc -eq 0 ] && [ -f "$WORK/tc-bak/f" ] && echo "$out" | grep -q "f/  *1 items inside"'
 
 touch "$WORK/log/$(printf 'x\033[2J\nSYNCED')"
 out="$(run -n "$WORK/log" "$WORK/log-bak")"
