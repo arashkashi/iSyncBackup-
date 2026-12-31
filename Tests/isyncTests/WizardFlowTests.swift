@@ -163,4 +163,48 @@ final class WizardFlowTests: XCTestCase {
         XCTAssertTrue(review.first!.contains("Enter start"))
         XCTAssertTrue(review.last!.contains("Enter change"))
     }
+
+    /// Names a shell would have to quote. Each has a sibling that a careless reading would choose instead.
+    private func makeAwkwardFolders() throws {
+        for d in ["Box", "Box ", "a\\b", "ab"] {
+            try FileManager.default.createDirectory(atPath: root + "/odd/" + d + "/In", withIntermediateDirectories: true)
+        }
+    }
+
+    func testPickingAFolderFromTheListUsesExactlyThatFolder() throws {
+        try makeAwkwardFolders()
+        for (text, name) in [("Box", "Box "), ("a", "a\\b")] {
+            let screen = ScriptedScreen(typed(root + "/odd/" + text), cols: 300)
+            _ = wizard(screen).run()
+            let rows = screen.frames.last!.filter { $0.hasPrefix("   ") && $0.contains("/") }
+            let row = try XCTUnwrap(rows.firstIndex { $0.hasPrefix("   " + name + "/") }, screen.lastFrame)
+            let w = wizard(ScriptedScreen(typed(root + "/odd/" + text) + Array(repeating: .down, count: row + 1) + [.enter]))
+            _ = w.run()
+            XCTAssertEqual(w.source, root + "/odd/" + name)
+        }
+    }
+
+    func testCompletingAFolderNameWithABackslashKeepsIt() throws {
+        try makeAwkwardFolders()
+        let w = wizard(ScriptedScreen(typed(root + "/odd/a\\\\") + [.tab] + typed("I") + [.tab, .enter]))
+        _ = w.run()
+        XCTAssertEqual(w.source, root + "/odd/a\\b/In")
+    }
+
+    func testADraggedFolderWhoseNameEndsInASpaceIsNotCutShort() throws {
+        try makeAwkwardFolders()
+        let w = wizard(ScriptedScreen(typed(root + "/odd/Box\\  ") + [.enter]))
+        _ = w.run()
+        XCTAssertEqual(w.source, root + "/odd/Box ")
+    }
+
+    func testLookingAtTheExcludeListWithoutChangingItKeepsIt() {
+        let last = RunRecord(date: Date(), source: docs, destination: backup, excludes: ["Smith, John", "*.tmp"])
+        let screen = ScriptedScreen([.enter, .up, .up, .enter, .enter, .char("s")])   // recent pair, Exclude, unchanged, start
+        guard case .run(let choice) = Wizard(screen: screen, history: [last], home: home, cwd: docs).run() else {
+            return XCTFail("expected a run:\n" + screen.lastFrame)
+        }
+        XCTAssertTrue(screen.frames.contains { $0.joined().contains("Exclude (comma separated)") })
+        XCTAssertEqual(choice.options.excludes, ["Smith, John", "*.tmp"])
+    }
 }

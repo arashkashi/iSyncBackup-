@@ -606,7 +606,9 @@ final class Wizard {
     /// A path as a shell or Finder writes it: a folder dragged into Terminal arrives as
     /// `/Users/me/My\ Folder ` (backslash escapes, trailing space), some apps quote it instead.
     static func unescape(_ s: String) -> String {
-        let t = s.trimmingCharacters(in: .whitespaces)
+        var t = s.trimmingCharacters(in: .whitespaces)
+        // `/a/Box\  `: the folder is called "Box ", only the last space is not part of its name.
+        if s.contains(t + " "), t.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 { t += " " }
         if t.count >= 2, let q = t.first, q == "'" || q == "\"", t.last == q { return String(t.dropFirst().dropLast()) }
         return unbackslash(t)
     }
@@ -624,6 +626,9 @@ final class Wizard {
         if escaped { out.append("\\") }
         return out
     }
+
+    /// A real name as it has to stand in the typed text, so that reading it back gives the same name.
+    private static func backslashed(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\") }
 
     /// Folders that could finish the path being typed. `head` is the text up to and including
     /// the last "/" (escapes removed), `dir` the folder it names; folders whose name starts with
@@ -655,10 +660,10 @@ final class Wizard {
         let m = matches(text)
         let starts = Array(m.names.prefix(m.starting))
         guard let first = starts.first else { return text }
-        if starts.count == 1 { return m.head + first + "/" }
+        if starts.count == 1 { return Wizard.backslashed(m.head + first) + "/" }
         var common = first
         for n in starts.dropFirst() { while !n.lowercased().hasPrefix(common.lowercased()) { common.removeLast() } }
-        return common.count > m.partial.count ? m.head + common : text
+        return common.count > m.partial.count ? Wizard.backslashed(m.head + common) : text
     }
 
     private func typePath(forSource: Bool, initial: String) throws -> String? {
@@ -689,8 +694,7 @@ final class Wizard {
                                                                        ("Enter", "use this path"), ("Esc", "back")])])
             guard let k = try key() else { continue }
             error = nil
-            func use(_ raw: String) -> String? {
-                let p = expand(raw)
+            func use(_ p: String) -> String? {
                 var st = stat()
                 if stat(p, &st) == 0 {
                     guard (st.st_mode & S_IFMT) == S_IFDIR else { error = "\(p) is not a folder"; return nil }
@@ -711,14 +715,14 @@ final class Wizard {
             case .pageDown: if !m.names.isEmpty { pick = min((pick ?? -1) + 10, m.names.count - 1) }
             case .pageUp: if let i = pick { pick = i < 10 ? nil : i - 10 }
             case .tab, .right:
-                if let i = pick { text = m.head + m.names[i] + "/"; pick = nil }
+                if let i = pick { text = Wizard.backslashed(m.head + m.names[i]) + "/"; pick = nil }
                 else { text = complete(text) }
             case .backspace: if !text.isEmpty { text.removeLast() }; pick = nil
             case .char(let c): text.append(c); pick = nil
             case .space: text.append(" "); pick = nil
             case .enter:
-                let raw = pick.map { m.head + m.names[$0] } ?? text
-                if let p = use(raw) { return p }
+                // A folder picked from the list is a real name, not typed text: nothing in it is an escape.
+                if let p = use(pick.map { join(m.dir, m.names[$0]) } ?? expand(text)) { return p }
             default: break
             }
         }
@@ -896,7 +900,9 @@ final class Wizard {
                     return WizardChoice(options: o, start: check == .twoPass ? .twoPass : start)
                 case .back?: return nil
                 case .setting(6)?:
-                    if let edited = try editLine(prompt: "Exclude (comma separated)", initial: o.excludes.joined(separator: ", ")) {
+                    // Unchanged text keeps the list as it is: a pattern may itself contain a comma.
+                    let before = o.excludes.joined(separator: ", ")
+                    if let edited = try editLine(prompt: "Exclude (comma separated)", initial: before), edited != before {
                         o.excludes = edited.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                     }
                     build()
