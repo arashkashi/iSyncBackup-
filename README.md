@@ -6,7 +6,7 @@ from the destination and SHA-256-checked before the tool says SYNCED.** A modern
 `rsync -a` on macOS — preserves Finder tags, extended attributes, resource forks, permissions and
 nanosecond timestamps on APFS — built in Swift with zero dependencies.
 
-![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-159%20unit%20%2B%20130%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-164%20unit%20%2B%20130%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -489,6 +489,10 @@ Yes, for everything it copies, via `copyfile(3)` — the same mechanism Finder u
 already backed-up file is picked up by the next `--compare hash` run ([limits](#what-synced-means--the-trust-model)). Modification times are preserved
 to the nanosecond on APFS. Symlinks are copied as symlinks, never followed.
 
+Access lists are copied with their inherited entries. One that forbids changes ("everyone deny
+delete", as macOS sets on the standard home folders) does not keep isync from updating the backup: it
+is lifted in the backup only when macOS refuses the change, and the source's list is put back.
+
 ### Is `--delete` safe?
 
 It is opt-in. It lists what would go, does all the copying first, and only then asks; "no" keeps
@@ -535,7 +539,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 
 ## Testing
 
-* `swift test` — 159 unit tests: the scanner (the bulk and portable read paths, and serial vs
+* `swift test` — 164 unit tests: the scanner (the bulk and portable read paths, and serial vs
   parallel at 2/4/8/16 workers, must produce byte-identical trees — this is what lets the scan be
   made faster without changing a single copy decision), the planner (case folding, mtime windows, type conflicts,
   delete ordering, flag masking, ignore rules), the two-pass copy (verification failure removes

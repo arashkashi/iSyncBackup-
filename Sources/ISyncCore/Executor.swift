@@ -262,14 +262,19 @@ public final class Executor {
     /// Operations that write to the parent folder; they fail when it is locked or read-only.
     private static let parentOps: Set<String> = ["create temp file", "mkdir", "symlink", "remove old symlink", "unlink", "rmdir", "rename"]
 
-    /// Runs `body`; if it fails because the folder it writes to is locked (uchg) or read-only,
-    /// opens that folder and tries once more. The planner has already scheduled the folder's own
+    /// Makes the folder an item is in writable, see `inWritableParent`. The root itself is never touched.
+    private func openParent(of relPath: String) -> Bool {
+        guard let slash = relPath.utf8.lastIndex(of: UInt8(ascii: "/")) else { return false }
+        return FileOps.makeWritable(directory: destination.absolutePath(String(relPath[..<slash])))
+    }
+
+    /// Runs `body`; if it fails because the folder it writes to is locked (uchg), read-only or closed
+    /// by an access list, opens that folder and tries once more. The planner has already scheduled the folder's own
     /// metadata for the end of the run, which puts the lock and permissions back.
     private func inWritableParent<T>(_ relPath: String, _ body: () throws -> T) throws -> T {
         do { return try body() } catch let e as FileOpError {
             guard e.code == EPERM || e.code == EACCES, Executor.parentOps.contains(e.op),
-                  let slash = relPath.utf8.lastIndex(of: UInt8(ascii: "/")),   // the root itself is never touched
-                  FileOps.makeWritable(directory: destination.absolutePath(String(relPath[..<slash]))) else { throw e }
+                  openParent(of: relPath) else { throw e }
             return try body()
         }
     }
@@ -325,6 +330,7 @@ public final class Executor {
         do {
             (digest, bytes) = try inWritableParent(a.relPath) {
                 try FileOps.copyData(from: srcPath, to: dstPath, existing: a.dst, buffer: buffer,
+                                     openFolder: { self.openParent(of: a.relPath) },
                                      cancelled: { self.stopping }) { srcBytes, io in
                     accounted += Int64(srcBytes)
                     self.stats.addWork(bytes: Int64(srcBytes), io: Int64(io))

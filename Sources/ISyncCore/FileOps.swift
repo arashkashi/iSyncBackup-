@@ -119,6 +119,54 @@ public enum FileOps {
         return (dir.isEmpty ? "." : dir) + "/" + tempPrefix + token
     }
 
+    /// Runs `body` (which returns whether its system call succeeded). If it is refused and the item has
+    /// an access list, tries once more without the list: one like "everyone deny delete", copied from
+    /// the source, would otherwise keep the backup of that item from ever changing again. A quick run
+    /// cannot see a missing list, so it is put back when that did not help, or on success at `keepAt`
+    /// (nil: the item is gone, or gets the source's list next). errno is that of the last attempt.
+    static func liftingACL(_ path: String, keepAt: String? = nil, _ body: () -> Bool) -> Bool {
+        if body() { return true }
+        let refused = errno
+        guard refused == EPERM || refused == EACCES, let acl = removeACL(path) else { errno = refused; return false }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        let ok = body()
+        let code = errno
+        if let back = ok ? keepAt : path { _ = acl_set_link_np(back, ACL_TYPE_EXTENDED, acl) }
+        errno = code
+        return ok
+    }
+
+    /// Takes the access list off an item. Returns it (to be freed), or nil if there was none to remove.
+    private static func removeACL(_ path: String) -> acl_t? {
+        guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else { return nil }
+        var entry: acl_entry_t?
+        if acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry) == 0, let empty = acl_init(1) {
+            defer { acl_free(UnsafeMutableRawPointer(empty)) }
+            if acl_set_link_np(path, ACL_TYPE_EXTENDED, empty) == 0 { return acl }
+        }
+        acl_free(UnsafeMutableRawPointer(acl))
+        return nil
+    }
+
+    /// Renames the finished temp file over `dst`. Either of the two may be protected by an access list
+    /// (the temp file by one it inherited from the folder).
+    private static func moveIntoPlace(_ tmp: String, _ dst: String) -> Bool {
+        liftingACL(dst) { liftingACL(tmp) { rename(tmp, dst) == 0 } }
+    }
+
+    /// Sets both times of an item, also when a lock or an access list on it forbids that.
+    private static func setTimes(_ path: String, _ time: timespec) throws {
+        var times = [time, time]
+        if utimensat(AT_FDCWD, path, &times, AT_SYMLINK_NOFOLLOW) == 0 { return }
+        guard errno == EPERM || errno == EACCES else { throw FileOpError("set mtime") }
+        // The lock comes off first and goes on last: a locked item's access list cannot be changed.
+        let flags = unlock(path)
+        let ok = liftingACL(path, keepAt: path) { utimensat(AT_FDCWD, path, &times, AT_SYMLINK_NOFOLLOW) == 0 }
+        let failure = FileOpError("set mtime")
+        if let flags, lchflags(path, flags) != 0 { throw FileOpError("lock again") }
+        if !ok { throw failure }
+    }
+
     /// uchg/uappnd on the destination would make rename/unlink fail; strip them first.
     static func clearImmutable(_ path: String, flags: UInt32) {
         let bad = UInt32(UF_IMMUTABLE) | UInt32(UF_APPEND)
@@ -134,7 +182,7 @@ public enum FileOps {
     /// mtime (re-checked by the next run), or a stray `.isync-tmp-*` — never a partial file under
     /// the real name, and never a partial file that looks up to date.
     public static func copyData(from src: String, to dst: String, existing: Entry?,
-                                buffer: UnsafeMutableRawPointer, cancelled: () -> Bool,
+                                buffer: UnsafeMutableRawPointer, openFolder: () -> Bool = { false }, cancelled: () -> Bool,
                                 progress: (_ sourceBytes: Int, _ ioBytes: Int) -> Void) throws -> (SHA256Digest, Int64) {
         try expectFile(src)
         let sfd = open(src, O_RDONLY | O_NOFOLLOW)
@@ -151,7 +199,7 @@ public enum FileOps {
         var tmpExists = true
         defer {
             if tmpOpen { close(dfd) }
-            if tmpExists { unlink(tmp) }
+            if tmpExists { _ = liftingACL(tmp) { unlink(tmp) == 0 } }
         }
 
         var hasher = SHA256()
@@ -173,7 +221,12 @@ public enum FileOps {
         tmpOpen = false
 
         if let e = existing { clearImmutable(dst, flags: e.flags) }
-        guard rename(tmp, dst) == 0 else { throw FileOpError("rename into place") }
+        if !moveIntoPlace(tmp, dst) {
+            // Not the item but its folder may forbid it ("deny delete_child"): open that, not copy again.
+            let failure = FileOpError("rename into place")
+            guard failure.code == EPERM || failure.code == EACCES, openFolder() else { throw failure }
+            guard moveIntoPlace(tmp, dst) else { throw FileOpError("rename into place") }
+        }
         tmpExists = false
         return (hasher.finalize(), total)
     }
@@ -233,13 +286,9 @@ public enum FileOps {
             // tolerance (HFS+, FAT, network), a source saved again within a second or two of the scan
             // would pass for unchanged. A date a day too old never does, and it also stays the
             // older side for the direction check.
-            var times = [entry.mtime, entry.mtime]
-            times[0].tv_sec -= 86400; times[1].tv_sec -= 86400
-            let flags = unlock(dst)
-            let ok = utimensat(AT_FDCWD, dst, &times, AT_SYMLINK_NOFOLLOW) == 0
-            let failure = FileOpError("set mtime")
-            if let flags, lchflags(dst, flags) != 0 { throw FileOpError("lock again") }
-            if !ok { throw failure }
+            var older = entry.mtime
+            older.tv_sec -= 86400
+            try setTimes(dst, older)
         }
         return FinalizeResult(verified: verify, sourceChanged: changed)
     }
@@ -253,19 +302,38 @@ public enum FileOps {
         if copyfile(src, dst, nil, what) != 0 {
             // (Not judged by errno: for a locked folder copyfile reports "Bad file descriptor".)
             let failure = FileOpError("copy metadata (xattrs/permissions/times)")
-            guard unlock(dst) != nil else { throw failure }
-            if copyfile(src, dst, nil, what) != 0 { throw FileOpError("copy metadata (xattrs/permissions/times)") }
-        }
-        if let m = mtime {
-            var times = [m, m]
-            if utimensat(AT_FDCWD, dst, &times, AT_SYMLINK_NOFOLLOW) != 0 {
-                // The source is locked, so its copy now is too: lift the lock just for the timestamp.
-                guard errno == EPERM, let flags = unlock(dst) else { throw FileOpError("set mtime") }
-                let ok = utimensat(AT_FDCWD, dst, &times, AT_SYMLINK_NOFOLLOW) == 0
-                let failure = FileOpError("set mtime")
-                if lchflags(dst, flags) != 0 { throw FileOpError("lock again") }
-                if !ok { throw failure }
+            // An access list can refuse it as well; the source's replaces it.
+            let flags = unlock(dst), acl = removeACL(dst)
+            defer { if let acl { acl_free(UnsafeMutableRawPointer(acl)) } }
+            guard flags != nil || acl != nil else { throw failure }
+            if copyfile(src, dst, nil, what) != 0 {
+                let failure = FileOpError("copy metadata (xattrs/permissions/times)")
+                if let acl { _ = acl_set_link_np(dst, ACL_TYPE_EXTENDED, acl) }
+                if let flags { _ = lchflags(dst, flags) }
+                throw failure
             }
+        }
+        try matchACL(src, dst)
+        if let m = mtime { try setTimes(dst, m); return }
+        // copyfile does not report it when the list it just applied keeps it from setting the date.
+        var from = stat(), to = stat()
+        if lstat(src, &from) == 0, lstat(dst, &to) == 0, from.st_mtimespec != to.st_mtimespec {
+            try setTimes(dst, from.st_mtimespec)
+        }
+    }
+
+    /// copyfile leaves out the entries an item inherited from its folder and keeps those the copy
+    /// inherited where it was created. A backup has the list the source has, whatever its origin.
+    private static func matchACL(_ src: String, _ dst: String) throws {
+        guard aclText(src) != aclText(dst) else { return }
+        let flags = unlock(dst)   // a locked item's list cannot be changed
+        defer { if let flags { _ = lchflags(dst, flags) } }
+        _ = removeACL(dst).map { acl_free(UnsafeMutableRawPointer($0)) }
+        guard let acl = acl_get_link_np(src, ACL_TYPE_EXTENDED) else { return }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        // (Volumes without access lists cannot hold it, just as with permissions.)
+        if acl_set_link_np(dst, ACL_TYPE_EXTENDED, acl) != 0, errno != ENOTSUP, errno != EOPNOTSUPP {
+            throw FileOpError("copy access list")
         }
     }
 
@@ -321,7 +389,7 @@ public enum FileOps {
 
     private static let openingFolder = NSLock()
 
-    /// Makes a locked or read-only folder writable for its owner. Returns whether it is writable now,
+    /// Makes a folder that is locked, read-only or closed by an access list writable for its owner. Returns whether it is writable now,
     /// also when another worker that failed at the same moment got here first. The caller must see
     /// to it that the folder's real permissions are applied again afterwards.
     static func makeWritable(directory path: String) -> Bool {
@@ -329,6 +397,14 @@ public enum FileOps {
         var st = stat()
         guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return false }
         unlock(path)
+        if let acl = removeACL(path) {
+            acl_free(UnsafeMutableRawPointer(acl))
+            // A quick run sees dates but no access lists: if this run is cut off, a date a day off
+            // makes the next one apply the source's list again.
+            var times = [st.st_mtimespec, st.st_mtimespec]
+            times[0].tv_sec -= 86400; times[1].tv_sec -= 86400
+            _ = utimensat(AT_FDCWD, path, &times, AT_SYMLINK_NOFOLLOW)
+        }
         let mode = st.st_mode & 0o7777
         if mode & 0o700 == 0o700 { return true }
         return chmod(path, mode | 0o700) == 0
@@ -364,8 +440,11 @@ public enum FileOps {
         let mode = st.st_mode & 0o7777
         let opened = (st.st_mode & S_IFMT) == S_IFDIR && mode & 0o200 == 0 && chmod(old, mode | 0o200) == 0
         // The same item under both names: a plain rename. Otherwise the name must still be free.
-        var failed = taken ? rename(old, new) != 0 : renamex_np(old, new, UInt32(RENAME_EXCL)) != 0
-        if failed && !taken && errno == ENOTSUP { failed = rename(old, new) != 0 }
+        let failed = !liftingACL(old, keepAt: new) {
+            if taken { return rename(old, new) == 0 }
+            if renamex_np(old, new, UInt32(RENAME_EXCL)) == 0 { return true }
+            return errno == ENOTSUP && rename(old, new) == 0
+        }
         let failure = FileOpError("rename")
         if opened { _ = chmod(failed ? old : new, mode) }
         if let flags { _ = lchflags(failed ? old : new, flags) }
@@ -383,7 +462,7 @@ public enum FileOps {
     public static func makeSymlink(target: LinkTarget, at dst: String, existing: Entry?, mtime: timespec) throws {
         if let e = existing {
             clearImmutable(dst, flags: e.flags)
-            if unlink(dst) != 0 && errno != ENOENT { throw FileOpError("remove old symlink") }
+            if !liftingACL(dst, { unlink(dst) == 0 }) && errno != ENOENT { throw FileOpError("remove old symlink") }
         }
         let made = (target.bytes + [0]).withUnsafeBytes { symlink($0.baseAddress!.assumingMemoryBound(to: CChar.self), dst) }
         guard made == 0 else { throw FileOpError("symlink") }
@@ -394,9 +473,9 @@ public enum FileOps {
     public static func remove(_ entry: Entry, at path: String) throws {
         clearImmutable(path, flags: entry.flags)
         if entry.kind == .directory {
-            if rmdir(path) != 0 && errno != ENOENT { throw FileOpError("rmdir") }
+            if !liftingACL(path, { rmdir(path) == 0 }) && errno != ENOENT { throw FileOpError("rmdir") }
         } else {
-            if unlink(path) != 0 && errno != ENOENT { throw FileOpError("unlink") }
+            if !liftingACL(path, { unlink(path) == 0 }) && errno != ENOENT { throw FileOpError("unlink") }
         }
     }
 

@@ -15,6 +15,13 @@ final class ExecutorTests: XCTestCase {
 
     override func tearDownWithError() throws {
         try? FileManager.default.removeItem(atPath: root)
+        if exists(root) { chmodTool("-RN", root); try? FileManager.default.removeItem(atPath: root) }
+    }
+
+    func chmodTool(_ arguments: String...) {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/chmod"); p.arguments = arguments
+        do { try p.run(); p.waitUntilExit() } catch { XCTFail("\(error)") }
+        XCTAssertEqual(p.terminationStatus, 0, "chmod \(arguments)")
     }
 
     func write(_ path: String, _ text: String) {
@@ -349,6 +356,82 @@ final class ExecutorTests: XCTestCase {
         XCTAssertEqual(Set((try? FileManager.default.subpathsOfDirectory(atPath: dst)) ?? []), ["Locked", "Locked/A", "ro", "ro/In", "ro/In/B"])
         XCTAssertEqual(flags(dst + "/Locked") & UInt32(UF_IMMUTABLE), UInt32(UF_IMMUTABLE))
     }
+
+    // MARK: access lists that forbid changes
+
+    /// Syncs, expects no errors, nothing left to do, and the source's access list on every item.
+    private func syncAndCompareAccessLists(_ step: String) {
+        let (p, s, d) = makePlan()
+        let (snap, ok) = run(p, s, d)
+        XCTAssertTrue(ok); XCTAssertEqual(snap.errors.map(\.description), [], step)
+        let again = makePlan().0
+        XCTAssertTrue(again.isEmpty, "\(step): left to do: \((again.renames + again.preDeletes + again.fileActions + again.postDeletes + again.dirMeta).map { "\($0.kind) \($0.relPath) \($0.reason)" })")
+        let all = (try? FileManager.default.subpathsOfDirectory(atPath: src)) ?? []
+        XCTAssertEqual(Set(all), Set((try? FileManager.default.subpathsOfDirectory(atPath: dst)) ?? []), step)
+        for i in all { XCTAssertTrue(FileOps.sameAttributes(src + "/" + i, dst + "/" + i), "\(step): attributes of \(i)") }
+    }
+
+    func testAccessListsThatForbidChangesDoNotBlockTheBackup() {
+        let noDelete = "everyone deny delete"
+        let closed = "everyone deny add_file,add_subdirectory,delete_child,writeattr,writeextattr"
+        let sealed = "everyone deny delete,writeattr,writeextattr,writesecurity"
+        write(src + "/f", "1"); write(src + "/docs/x", "1"); write(src + "/gone/y", "1"); write(src + "/ro/z", "1"); write(src + "/ro/old", "1")
+        write(src + "/both", "1"); symlink("f", src + "/link")
+        for p in ["/f", "/docs", "/docs/x", "/gone", "/gone/y"] { chmodTool("+a", noDelete, src + p) }
+        chmodTool("+a", sealed, src + "/ro/z"); chmodTool("+a", closed, src + "/ro")
+        chmodTool("+a", sealed, src + "/both"); lchflags(src + "/both", UInt32(UF_IMMUTABLE))
+        defer { for r in [src, dst] { lchflags(r + "/both", 0) } }
+        syncAndCompareAccessLists("first copy")
+
+        // New contents, new and removed items, another spelling, other permissions.
+        for p in ["/f", "/docs/x", "/ro/z"] {
+            let h = FileHandle(forWritingAtPath: src + p)!; h.write(Data("longer".utf8)); h.closeFile()
+        }
+        chmodTool("-N", src + "/ro"); chmodTool("-RN", src + "/gone")
+        write(src + "/ro/new", "n"); unlink(src + "/ro/old"); chmodTool("+a", closed, src + "/ro")
+        try? FileManager.default.removeItem(atPath: src + "/gone")
+        chmodTool("-N", src + "/docs"); rename(src + "/docs", src + "/Docs"); chmodTool("+a", noDelete, src + "/Docs")
+        lchflags(src + "/both", 0); chmod(src + "/both", 0o600); lchflags(src + "/both", UInt32(UF_IMMUTABLE))
+        syncAndCompareAccessLists("changes")
+        XCTAssertEqual(flags(dst + "/both") & UInt32(UF_IMMUTABLE), UInt32(UF_IMMUTABLE))
+    }
+
+    func testInheritedAccessListsLeaveNoTempFiles() {
+        write(src + "/in/a", "1"); write(src + "/in/sub/b", "1")
+        for p in ["/in", "/in/sub"] { chmodTool("+a", "everyone deny delete,delete_child,file_inherit,directory_inherit", src + p) }
+        syncAndCompareAccessLists("first copy")
+        // (Made with plain calls: FileManager's own temp files could not be renamed in there.)
+        mkdir(src + "/in/sub/deep", 0o755)
+        for p in ["/in/new", "/in/sub/deep/c"] { close(open(src + p, O_CREAT | O_WRONLY, 0o644)) }
+        XCTAssertTrue(lister(src + "/in/new").contains("inherited"))
+        for p in ["/in/a", "/in/sub/b"] { let h = FileHandle(forWritingAtPath: src + p)!; h.write(Data("longer".utf8)); h.closeFile() }
+        syncAndCompareAccessLists("changes")
+    }
+
+    func testAccessListStaysWhenLiftingItDidNotHelp() {
+        write(dst + "/d/f", "x"); chmodTool("+a", "everyone deny delete", dst + "/d")
+        let before = lister(dst + "/d")
+        let (_, _, d) = makePlan()
+        XCTAssertThrowsError(try FileOps.remove(d["d"]!, at: dst + "/d"), "not empty")
+        XCTAssertEqual(lister(dst + "/d"), before); XCTAssertTrue(before.contains("deny delete"))
+    }
+
+    /// If the run is cut off after a folder was opened, a quick run must still see that it needs work.
+    func testFolderOpenedForWritingIsRepairedByTheNextRun() {
+        write(src + "/d/f", "x"); chmodTool("+a", "everyone deny add_file", src + "/d")
+        syncAndCompareAccessLists("first copy")
+        XCTAssertTrue(FileOps.makeWritable(directory: dst + "/d"))
+        XCTAssertFalse(FileOps.sameAttributes(src + "/d", dst + "/d"))
+        syncAndCompareAccessLists("next run")
+    }
+
+    private func lister(_ path: String) -> String {
+        let p = Process(), out = Pipe(); p.executableURL = URL(fileURLWithPath: "/bin/ls"); p.arguments = ["-lde", path]
+        p.standardOutput = out; try? p.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+
     // MARK: a file that became a pipe after the scan
 
     func testSourceFileReplacedByAPipeDoesNotHangTheRun() {
