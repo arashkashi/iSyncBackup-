@@ -6,7 +6,7 @@ from the destination and SHA-256-checked before the tool says SYNCED.** A modern
 `rsync -a` on macOS — preserves Finder tags, extended attributes, resource forks, permissions and
 nanosecond timestamps on APFS — built in Swift with zero dependencies.
 
-![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-140%20unit%20%2B%20108%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![platform](https://img.shields.io/badge/platform-macOS%2013%2B-blue) ![language](https://img.shields.io/badge/Swift-5.9%2B-orange) ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![tests](https://img.shields.io/badge/tests-143%20unit%20%2B%20112%20e2e-success) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -395,9 +395,11 @@ Honest limits:
    **A crash or Ctrl-C at any point leaves either the old file, the complete new file with a fresh
    mtime (so the next run re-checks it), or a stray `.isync-tmp-*` — never a partial file under the
    real name, and never a file that merely looks up to date.** If verification fails, the bad
-   destination file is deleted so the next run cannot mistake it for a good copy. If the source was
-   modified during the run, the backup keeps the timestamp of the content it actually holds, the
-   run ends with a warning (exit 3), and the next run picks up the new version.
+   destination file is deleted so the next run cannot mistake it for a good copy. Temp files that a killed
+   run or a pulled drive left in the destination are removed by the next real run, once they are over
+   a minute old and no other run is writing them. If the source was modified during the run, the copy
+   is dated one day too early on purpose, the run ends with a warning (exit 3), and the next run
+   compares the file again and picks up the new version.
 4. **Deletions** (only with `--delete`, and only after you have answered the question).
 5. **Verdict** + optional JSON report (`--report run.json`) listing every error and every count.
 
@@ -523,7 +525,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
 
 ## Testing
 
-* `swift test` — 140 unit tests: the scanner (the bulk and portable read paths, and serial vs
+* `swift test` — 143 unit tests: the scanner (the bulk and portable read paths, and serial vs
   parallel at 2/4/8/16 workers, must produce byte-identical trees — this is what lets the scan be
   made faster without changing a single copy decision), the planner (case folding, mtime windows, type conflicts,
   delete ordering, flag masking, ignore rules), the two-pass copy (verification failure removes
@@ -537,7 +539,7 @@ exclude caches, bulk-copy with `--no-fsync --no-verify` then audit with `--compa
   paths, the folder list while typing a path, warnings kept in a small window).
 * `swift test --filter ScanPerformanceTests` — prints the scan speedup over the original
   implementation and fails if it ever regresses below 1.5x.
-* `scripts/smoke-test.sh` — 108 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
+* `scripts/smoke-test.sh` — 112 end-to-end checks on a fixture tree: xattrs, modes, exact mtimes,
   symlinks (relative, dangling, retargeted), unicode names, empty files/dirs, FIFOs, immutable
   files, same-size edits, touch-only changes, type changes in both directions, extraneous items with
   and without `--delete`, silent-corruption detection in audit mode, unreadable files, every

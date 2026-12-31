@@ -101,6 +101,37 @@ final class FileOpsTests: XCTestCase {
         XCTAssertFalse(Planner.mtimeClose(mtime(src), mtime(dst), window: 2))
     }
 
+    func testOnlyAbandonedTempFilesAreRemoved() throws {
+        let old = Date(timeIntervalSinceNow: 3600)   // "now", an hour after the files were written
+        let name = FileOps.tempPath(near: dir + "/x")
+        XCTAssertTrue(FileOps.isTempName((name as NSString).lastPathComponent))
+        for other in [".isync-tmp-", ".isync-tmp-notes", ".isync-tmp-0123456789abcdeF", ".isync-tmp-0123456789abcdef0"] {
+            XCTAssertFalse(FileOps.isTempName(other), other)
+        }
+        XCTAssertTrue(FileManager.default.createFile(atPath: name, contents: Data("part".utf8)))
+        let before = mtime(dir)
+        XCTAssertFalse(FileOps.removeLeftover(name, dryRun: false), "fresh: may belong to a run in progress")
+        let writer = open(name, O_WRONLY)
+        XCTAssertEqual(flock(writer, LOCK_EX), 0)
+        XCTAssertFalse(FileOps.removeLeftover(name, dryRun: false, now: old), "another run is writing it")
+        close(writer)
+        XCTAssertTrue(FileOps.removeLeftover(name, dryRun: true, now: old))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: name), "a dry run changes nothing")
+        XCTAssertTrue(FileOps.removeLeftover(name, dryRun: false, now: old))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: name))
+        XCTAssertEqual(mtime(dir), before, "the folder keeps its timestamp")
+    }
+
+    func testCopyDataHoldsALockOnItsTempFile() throws {
+        let src = write("s", Array("data".utf8))
+        var locked = false
+        _ = try FileOps.copyData(from: src, to: dir + "/d", existing: nil, buffer: buffer, cancelled: { false }) { _, _ in
+            guard let temp = try? FileManager.default.contentsOfDirectory(atPath: self.dir).first(where: FileOps.isTempName) else { return }
+            locked = !FileOps.removeLeftover(self.dir + "/" + temp, dryRun: true, now: Date(timeIntervalSinceNow: 3600))
+        }
+        XCTAssertTrue(locked)
+    }
+
     func testCopyDataReplacesExistingAtomicallyAndLeavesNoTemp() throws {
         let src = write("s", Array("new".utf8))
         let dst = write("d", Array("old".utf8))

@@ -281,6 +281,22 @@ if hdiutil create -size 20m -fs ExFAT -volname isyncEX "$WORK/ex" -quiet && mkdi
   hdiutil detach "$WORK/ex-mnt" -quiet || hdiutil detach "$WORK/ex-mnt" -force -quiet
 fi
 
+# Runs that end in the middle of a copy.
+mkdir "$WORK/int"; dd if=/dev/zero of="$WORK/int/large" bs=1 count=0 seek=6000000000 2>/dev/null; echo x > "$WORK/int/f"
+temps() { find "$WORK/int-bak" -name ".isync-tmp-*" 2>/dev/null; }
+cut_off() { "$ISYNC" -q "$WORK/int" "$WORK/int-bak" 2>/dev/null & p=$!
+            for i in $(seq 200); do [ -n "$(temps)" ] && break; sleep 0.05; done; kill -"$1" $p; wait $p 2>/dev/null; }
+cut_off HUP; rc=$?
+check "a closed terminal window ends a run cleanly" '[ $rc -eq 130 ] && [ -z "$(temps)" ]'
+rm -rf "$WORK/int-bak"; cut_off KILL; rm "$WORK/int/large"
+left="$(temps)"; run "$WORK/int" "$WORK/int-bak" >/dev/null
+check "a fresh temp file is left alone"         '[ -n "$left" ] && [ "$(temps)" = "$left" ]'
+touch -t 202601010000 "$left"
+run -n "$WORK/int" "$WORK/int-bak" >/dev/null
+check "a dry run leaves an abandoned temp file" '[ "$(temps)" = "$left" ]'
+out="$(run "$WORK/int" "$WORK/int-bak")"; rc=$?
+check "the next run removes it and says so"     '[ $rc -eq 0 ] && [ -z "$(temps)" ] && echo "$out" | grep -q "removed 1 unfinished temporary files"'
+
 mkdir "$WORK/huge"; dd if=/dev/zero of="$WORK/huge/sparse" bs=1 count=0 seek=900000000000000 2>/dev/null
 out="$(run -n "$WORK/huge" "$WORK/huge-bak")"; rc=$?
 check "too little free space is announced"       '[ $rc -eq 0 ] && echo "$out" | grep -q "Space .*needs about 900 TB"'

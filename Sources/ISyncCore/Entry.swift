@@ -102,6 +102,10 @@ public final class Tree {
     public var errors: [SyncError] = []
     /// Entries skipped because of `--one-file-system` or exclude rules (count only).
     public var excludedCount = 0
+    /// Temp files of runs that were killed or lost their drive. Never listed or copied; a real run
+    /// removes those in its destination (`FileOps.removeLeftover`).
+    public internal(set) var leftovers: [(path: String, size: Int64)] = []
+    public var leftoverBytes: Int64 { leftovers.reduce(0) { $0 + $1.size } }
 
     public init(root: String, foldKeys: Bool, fsType: String, rootDev: dev_t) {
         self.root = root

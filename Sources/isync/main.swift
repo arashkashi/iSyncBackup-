@@ -30,6 +30,7 @@ final class EarlyEnd {
 
 func main() -> Int32 {
     Stderr.reserveStandardDescriptors()
+    _ = Interrupts.ignoresHangup
     let argv = Array(CommandLine.arguments.dropFirst())
     // No arguments at a terminal: the interactive mode. Without a terminal (scripts, cron) the
     // old behaviour stays — a usage error, exit 1.
@@ -47,16 +48,14 @@ func main() -> Int32 {
     return execute(opts)
 }
 
-/// Ctrl-C / SIGTERM: finish the current chunk, clean up temp files, report what was done.
+/// Ctrl-C / SIGTERM / a closed terminal window (SIGHUP): finish the current chunk, clean up temp files, report what was done.
 /// Installed once per process (static lets are lazy and thread-safe); every run started
 /// afterwards shares the same flag.
 enum Interrupts {
     private static var sources: [DispatchSourceSignal] = []
     static let cancellation: Cancellation = {
         let c = Cancellation()
-        signal(SIGINT, SIG_IGN)
-        signal(SIGTERM, SIG_IGN)
-        for sig in [SIGINT, SIGTERM] {
+        for sig in handled {
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .global())
             source.setEventHandler { c.cancel() }
             source.resume()
@@ -64,6 +63,22 @@ enum Interrupts {
         }
         return c
     }()
+
+    /// Started with SIGHUP ignored (`nohup isync …`): a closed terminal must not stop it. Read once at
+    /// the start of the program, before anything changes it.
+    static let ignoresHangup: Bool = {
+        var now = sigaction()
+        sigaction(SIGHUP, nil, &now)
+        return unsafeBitCast(now.__sigaction_u.__sa_handler, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self)
+    }()
+
+    private static let handled = ignoresHangup ? [SIGINT, SIGTERM] : [SIGINT, SIGTERM, SIGHUP]
+
+    /// The default action would end the process before `cancellation` hears of the signal. Needed for
+    /// every run: the wizard puts the defaults back each time it hands over the terminal.
+    static func arm() {
+        for sig in handled { signal(sig, SIG_IGN) }
+    }
 }
 
 /// One complete run: check paths, scan, plan, copy, verify, report. Both the command line and
@@ -100,6 +115,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
     }
     let stats = Stats()
     let cancellation = Interrupts.cancellation
+    Interrupts.arm()
     // A Mac left alone goes to sleep in the middle of a long copy.
     let awake = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "isync is copying")
     defer { ProcessInfo.processInfo.endActivity(awake) }
@@ -363,7 +379,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
 
     // --- Free space ---------------------------------------------------------------------------
     // An estimate (sparse and compressed files take less), so it warns and asks but never refuses.
-    let growth = plan.bytesAdded
+    let growth = plan.bytesAdded - destTree.leftoverBytes
     let free = FolderProbe.probe(dst).freeBytes
     if growth > free && free > 0 {
         term.log(term.yellow(term.bold("Space     ▲ this needs about \(Format.bytes(growth)) more on the destination, which has \(Format.bytes(free)) free")))
@@ -461,6 +477,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         if s.symlinks > 0 { lines.append("\(Format.count(s.symlinks)) symlinks") }
         if s.dirsCreated > 0 { lines.append("\(Format.count(s.dirsCreated)) directories \(would ? "to create" : "created")") }
         if s.deleted > 0 { lines.append("\(Format.count(s.deleted)) items \(would ? "would be deleted" : "deleted")") }
+        if s.leftoversRemoved > 0 { lines.append("\(would ? "would remove" : "removed") \(Format.count(s.leftoversRemoved)) unfinished temporary files (\(Format.bytes(s.leftoverBytesRemoved))) left by an interrupted run") }
         if s.keptForExcluded > 0 { lines.append(term.yellow("\(Format.count(s.keptForExcluded)) folders not deleted: they still hold items that are excluded from this backup")) }
         if extrasLeft > s.keptForExcluded { lines.append(term.yellow("\(Format.count(extrasLeft - s.keptForExcluded)) extra items remain in the destination" + (s.deletesSkipped > 0 ? " (kept at your request)" : " (no --delete)"))) }
         lines.append("elapsed \(Format.duration(elapsed))" + (s.bytesCopied > 0 && elapsed > 0 && !would ? " · \(Format.rate(Double(s.bytesCopied) / elapsed)) effective" : ""))

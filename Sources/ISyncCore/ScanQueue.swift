@@ -6,6 +6,8 @@ struct ScanBatch {
     var entries: [(key: String, entry: Entry)] = []
     var errors: [SyncError] = []
     var excluded = 0
+    /// Our own unfinished temp files, by absolute path. Always also counted in `excluded`.
+    var leftovers: [(path: String, size: Int64)] = []
     var scanned = 0
     var bulkFailures = 0
 
@@ -15,6 +17,7 @@ struct ScanBatch {
         entries.removeAll(keepingCapacity: true)
         errors.removeAll(keepingCapacity: true)
         excluded = 0
+        leftovers.removeAll(keepingCapacity: true)
         bulkFailures = 0
     }
 }

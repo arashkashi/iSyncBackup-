@@ -69,10 +69,44 @@ public enum FileOps {
         }
     }
 
+    static let tempPrefix = ".isync-tmp-"
+
+    /// Exactly the names `tempPath` makes, so nothing else is ever taken for one.
+    static func isTempName(_ name: String) -> Bool {
+        guard name.hasPrefix(tempPrefix) else { return false }
+        let token = name.utf8.dropFirst(tempPrefix.utf8.count)
+        return token.count == 16 && token.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    /// Removes a temp file that no running copy is writing: untouched for a minute and not locked
+    /// by its writer (`copyData` holds a lock). Where a volume has no locks, a day must have passed.
+    /// Returns whether it is gone, or with `dryRun` whether it would go.
+    static func removeLeftover(_ path: String, dryRun: Bool, now: Date = Date()) -> Bool {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        let age = now.timeIntervalSince1970 - st.st_mtimespec.seconds
+        guard age > 60 else { return false }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK || age < 86400 { return false }
+        if dryRun { return true }
+        // The folder keeps its timestamp: its real contents do not change.
+        let folder = (path as NSString).deletingLastPathComponent
+        var before = stat()
+        let known = lstat(folder, &before) == 0
+        guard unlink(path) == 0 else { return false }
+        if known {
+            var times = [before.st_atimespec, before.st_mtimespec]
+            _ = utimensat(AT_FDCWD, folder, &times, AT_SYMLINK_NOFOLLOW)
+        }
+        return true
+    }
+
     static func tempPath(near dst: String) -> String {
         let dir = (dst as NSString).deletingLastPathComponent
         let token = String(format: "%08x%08x", arc4random(), arc4random())
-        return (dir.isEmpty ? "." : dir) + "/.isync-tmp-" + token
+        return (dir.isEmpty ? "." : dir) + "/" + tempPrefix + token
     }
 
     /// uchg/uappnd on the destination would make rename/unlink fail; strip them first.
@@ -100,6 +134,7 @@ public enum FileOps {
         let tmp = tempPath(near: dst)
         let dfd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
         guard dfd >= 0 else { throw FileOpError("create temp file") }
+        _ = flock(dfd, LOCK_EX | LOCK_NB)   // "in use", for `removeLeftover` in another run
         _ = fcntl(dfd, F_NOCACHE, 1)
         var tmpOpen = true
         var tmpExists = true

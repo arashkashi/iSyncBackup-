@@ -78,6 +78,12 @@ public final class Executor {
         }
 
         stats.setPhase(.removingConflicts)
+        // First, so that the space is free before anything is copied.
+        for l in destination.leftovers {
+            if stopping { return false }
+            guard FileOps.removeLeftover(l.path, dryRun: options.dryRun) else { continue }
+            stats.update { $0.leftoversRemoved += 1; $0.leftoverBytesRemoved += l.size }
+        }
         for a in plan.preDeletes { if stopping { return false }; perform(a, index: -1, worker: 0) }
 
         stats.setPhase(.creatingDirectories)

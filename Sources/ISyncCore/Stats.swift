@@ -53,6 +53,9 @@ public final class Stats {
         public var deletesSkipped = 0
         /// Folders not deleted because they hold items the exclusions leave alone.
         public var keptForExcluded = 0
+        /// Unfinished temp files of earlier, killed runs that were removed.
+        public var leftoversRemoved = 0
+        public var leftoverBytesRemoved: Int64 = 0
         /// Why the run gave up early (a drive disappeared); nil when it did not.
         public var stoppedBecause: String? = nil
         public var sourceChangedDuringCopy = 0

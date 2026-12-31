@@ -85,6 +85,7 @@ public final class Scanner {
         if !options.skipRelPaths.isEmpty, options.skipRelPaths.contains(key) { batch.excluded += 1; return }
         if options.excludes.matches(relPath: rel, name: name, isDirectory: kind == .directory) {
             batch.excluded += 1
+            if kind == .file, FileOps.isTempName(name) { batch.leftovers.append((abs, size)) }
             return
         }
 
@@ -140,6 +141,7 @@ public final class Scanner {
                 for (key, entry) in batch.entries { tree.merge(entry, key: key) }
                 tree.errors.append(contentsOf: batch.errors)
                 tree.excludedCount += batch.excluded
+                tree.leftovers.append(contentsOf: batch.leftovers)
                 self.bulkFailures += batch.bulkFailures
                 merge.unlock()
                 batch.reset()
