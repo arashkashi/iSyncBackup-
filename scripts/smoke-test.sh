@@ -221,6 +221,12 @@ out="$(run "$SRC" "$DST")"; rc=$?
 check "node_modules excluded"                    '[ ! -e "$DST/node_modules" ]'
 check "*.tmp excluded"                           '[ ! -e "$DST/docs/scratch.tmp" ]'
 check ".isyncignore itself copied"               '[ -f "$DST/.isyncignore" ]'
+G="$WORK/rules"; mkdir -p "$G/src" "$G/dst"; echo x > "$G/src/f"; echo old > "$G/dst/keep-2019"
+ln -s "$G/not-connected/rules" "$G/src/.isyncignore"                  # rules on a drive that is away
+out="$(run --delete --yes "$G/src" "$G/dst")"; rc=$?
+check "unreadable rules: refused, nothing deleted" '[ $rc -eq 1 ] && [ -f "$G/dst/keep-2019" ] && [ ! -e "$G/dst/f" ]'
+run "$G/src" "$G/new" >/dev/null
+check "unreadable rules: no folder left behind"  '[ ! -e "$G/new" ]'
 
 echo
 echo "11) direction check: an old backup must not overwrite newer live data"

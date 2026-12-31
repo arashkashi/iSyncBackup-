@@ -135,6 +135,16 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
     guard let src = Scanner.canonicalPath(opts.source), isDirectory(src) else {
         return fail(term, "source is not an existing directory: \(opts.source)")
     }
+    // Without its exclude rules a run copies what should stay out, and --delete erases backup items
+    // that only a rule protects. So a rules file that is there but cannot be read stops the run.
+    var rules = IgnoreRules(patterns: IgnoreRules.internalPatterns)
+    if opts.useDefaultExcludes { rules.add(contentsOf: IgnoreRules.defaultPatterns) }
+    rules.add(contentsOf: opts.excludes)
+    let ignoreFile = src + "/.isyncignore"
+    let ignoreFileLoaded: Bool
+    do { ignoreFileLoaded = try rules.loadIfPresent(file: ignoreFile) } catch {
+        return fail(term, "cannot read the exclude rules in \(ignoreFile) (\(error)). Nothing was changed. Make the file readable, or remove it if it is not needed.")
+    }
     var destinationCreated = false
     if !FileManager.default.fileExists(atPath: opts.destination) {
         let parent = (opts.destination as NSString).deletingLastPathComponent
@@ -181,18 +191,6 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
     // compare exactly. HFS+ stores whole seconds; FAT/exFAT/network shares are coarser still.
     let defaultWindow: Double = limited ? 2.0 : ((srcFS == "apfs" && dstFS == "apfs") ? 0.0 : 1.0)
     let mtimeWindow = opts.mtimeWindow ?? defaultWindow
-
-    // --- Exclusions ---------------------------------------------------------------------------
-    var rules = IgnoreRules(patterns: IgnoreRules.internalPatterns)
-    if opts.useDefaultExcludes { rules.add(contentsOf: IgnoreRules.defaultPatterns) }
-    rules.add(contentsOf: opts.excludes)
-    let ignoreFile = src + "/.isyncignore"
-    var ignoreFileLoaded = false
-    if FileManager.default.fileExists(atPath: ignoreFile) {
-        do { try rules.load(file: ignoreFile); ignoreFileLoaded = true } catch {
-            term.log(term.yellow("warning: ") + "cannot read \(visible(ignoreFile)): \(error)")
-        }
-    }
 
     // --- Header -------------------------------------------------------------------------------
     if !opts.quiet {

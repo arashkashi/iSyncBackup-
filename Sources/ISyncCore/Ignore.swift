@@ -79,6 +79,22 @@ public struct IgnoreRules {
         }
     }
 
+    /// `load`, if there is such a file (false: there is none). One that exists but cannot be read, such
+    /// as a link to a drive that is not connected, is an error: never "no rules".
+    public mutating func loadIfPresent(file path: String) throws -> Bool {
+        var st = stat()
+        if lstat(path, &st) != 0 {
+            if errno == ENOENT { return false }
+            throw FileOpError("open")
+        }
+        guard stat(path, &st) == 0 else { throw FileOpError("open") }
+        // A folder or pipe of that name holds no rules, but someone may think that it does.
+        guard st.st_mode & S_IFMT == S_IFREG else { throw FileOpError("open", "not a file") }
+        guard access(path, R_OK) == 0 else { throw FileOpError("open") }
+        try load(file: path)
+        return true
+    }
+
     public var isEmpty: Bool { rules.isEmpty }
     public var count: Int { rules.count }
 

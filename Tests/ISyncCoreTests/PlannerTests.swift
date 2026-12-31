@@ -286,4 +286,24 @@ final class PlannerTests: XCTestCase {
         }
         XCTAssertNotEqual(Tree.fold("Maße"), Tree.fold("Masse"), "two files on HFS+ and FAT")
     }
+
+    /// "No rules" and "rules that cannot be read" must not be mixed up: --delete relies on them.
+    func testRulesFileThatCannotBeReadIsAnError() throws {
+        let dir = NSTemporaryDirectory() + "isyncignore-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        var rules = IgnoreRules()
+        XCTAssertFalse(try rules.loadIfPresent(file: dir + "/none"))
+        try Data("keep-*\n".utf8).write(to: URL(fileURLWithPath: dir + "/good"))
+        symlink("good", dir + "/link")
+        XCTAssertTrue(try rules.loadIfPresent(file: dir + "/link"))
+        XCTAssertEqual(rules.count, 1)
+        symlink("/nonexistent/rules", dir + "/dangling")
+        mkfifo(dir + "/pipe", 0o600)
+        try Data("x".utf8).write(to: URL(fileURLWithPath: dir + "/locked"))
+        chmod(dir + "/locked", 0)
+        for bad in ["dangling", "pipe", "locked"] {
+            XCTAssertThrowsError(try rules.loadIfPresent(file: dir + "/" + bad), bad)
+        }
+    }
 }
