@@ -293,6 +293,10 @@ final class ExecutorTests: XCTestCase {
         removexattr(src + "/removed", "user.old", 0)
         let acl = Process(); acl.executableURL = URL(fileURLWithPath: "/bin/chmod")
         acl.arguments = ["+a", "everyone deny delete", src + "/dir/sub/g"]; try acl.run(); acl.waitUntilExit()
+        defer {   // or the test folder cannot be removed
+            let clear = Process(); clear.executableURL = acl.executableURL
+            clear.arguments = ["-N", src + "/dir/sub/g", dst + "/dir/sub/g"]; try? clear.run(); clear.waitUntilExit()
+        }
 
         let dry = sync(.hash, dryRun: true)
         XCTAssertEqual(dry.metaUpdated, 3); XCTAssertEqual(dry.dirMetaSet, 2)
