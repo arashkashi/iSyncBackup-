@@ -8,17 +8,28 @@ func isDirectory(_ path: String) -> Bool {
     return stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
 }
 
-func isInside(_ path: String, _ ancestor: String) -> Bool {
-    if path == ancestor { return true }
-    let prefix = ancestor == "/" ? "/" : ancestor + "/"
-    return path.hasPrefix(prefix)
+/// Where `path` is below `ancestor`: "" if they are the same folder, nil if it is not inside.
+///
+/// Compared by identity, not by spelling: macOS shows one folder under several paths (everything in
+/// /Users is also in /System/Volumes/Data/Users), and a source inside the destination that goes
+/// unnoticed would be erased by --delete.
+func relative(_ path: String, to ancestor: String) -> String? {
+    var top = stat()
+    let known = stat(ancestor, &top) == 0
+    var here = path, below: [String] = []
+    while true {
+        var st = stat()
+        if here == ancestor || (known && stat(here, &st) == 0 && st.st_dev == top.st_dev && st.st_ino == top.st_ino) {
+            return below.reversed().joined(separator: "/")
+        }
+        let up = (here as NSString).deletingLastPathComponent
+        guard !up.isEmpty, up != here else { return nil }
+        below.append((here as NSString).lastPathComponent)
+        here = up
+    }
 }
 
-func relative(_ path: String, to root: String) -> String {
-    if path == root { return "" }
-    let prefix = root == "/" ? "/" : root + "/"
-    return String(path.dropFirst(prefix.count))
-}
+func isInside(_ path: String, _ ancestor: String) -> Bool { relative(path, to: ancestor) != nil }
 
 /// Why a run ended before it copied anything, for the report.
 final class EarlyEnd {
@@ -148,7 +159,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         dst = (Scanner.canonicalPath((opts.destination as NSString).deletingLastPathComponent) ?? ".") + "/" + (opts.destination as NSString).lastPathComponent
     }
 
-    if src == dst { return fail(term, "source and destination are the same directory") }
+    if relative(src, to: dst) == "" { return fail(term, "source and destination are the same directory") }
     if isInside(src, dst) {
         return fail(term, "source is inside destination — with --delete this would erase the source. Refusing.")
     }
@@ -159,8 +170,7 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
     let caseInsensitive = Scanner.isCaseInsensitive(src) || dstCaseInsensitive
     // The destination decides which names it cannot hold side by side.
     let fullFold = dstCaseInsensitive && Tree.foldsFully(fsType: dstFS)
-    if isInside(dst, src) {
-        let rel = relative(dst, to: src)
+    if let rel = relative(dst, to: src) {
         skipRelPaths.insert(caseInsensitive ? Tree.fold(rel, full: fullFold) : rel)
         term.log(term.yellow("note: ") + "destination lives inside source; '\(visible(rel))' is excluded from the scan")
     }

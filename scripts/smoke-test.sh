@@ -163,6 +163,20 @@ out="$(run --delete --yes --force "$WORK/small-src" "$WORK/big-dst")"; rc=$?
 check "--force allows it"                        '[ $rc -eq 0 ] && [ -z "$(ls "$WORK/big-dst")" ]'
 out="$(run "$SRC/docs" "$SRC")"; rc=$?
 check "source inside destination refused"        '[ $rc -eq 1 ]'
+# The same folders by the other path macOS has for them: everything on the data volume is also below
+# /System/Volumes/Data. The comparison must be by folder, not by spelling.
+A="$WORK/alias"; mkdir -p "$A/top/src"; echo "keep" > "$A/top/src/keep"; echo "o" > "$A/top/other"
+REAL="$(cd "$A" && pwd -P)"; OTHER="/System/Volumes/Data$REAL"
+if [ "$(stat -f %d:%i "$OTHER" 2>/dev/null)" = "$(stat -f %d:%i "$A")" ]; then
+  out=$("$ISYNC" "$A/top/src" "$OTHER/top" --delete --yes --force -q 2>&1); rc=$?
+  check "source inside destination by another path: refused" '[ $rc -eq 1 ] && echo "$out" | grep -q "inside destination" && [ -f "$A/top/src/keep" ] && [ -f "$A/top/other" ]'
+  out=$("$ISYNC" "$A/top" "$OTHER/top" -q 2>&1); rc=$?
+  check "same folder by another path: refused" '[ $rc -eq 1 ] && echo "$out" | grep -q "same directory"'
+  "$ISYNC" "$A/top" "$OTHER/top/bak" -q >/dev/null 2>&1; "$ISYNC" "$A/top" "$OTHER/top/bak" -q >/dev/null 2>&1; rc=$?
+  check "backup inside source by another path: not copied into itself" '[ $rc -eq 0 ] && [ -f "$A/top/bak/src/keep" ] && [ ! -e "$A/top/bak/bak" ]'
+else
+  echo "  – skipped: no second path to $A"
+fi
 # destination inside source: the backup folder must be excluded from the scan and --delete must
 # only ever touch things inside the backup folder, never the source's own files.
 N="$WORK/nest-src"; mkdir -p "$N/sub/deeper"; echo a > "$N/sub/f"; echo b > "$N/top.txt"; echo c > "$N/sub/deeper/g"

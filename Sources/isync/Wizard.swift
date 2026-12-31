@@ -775,7 +775,7 @@ final class Wizard {
 
         // Same refusals `execute` would make, shown before the user presses Start.
         func problem() -> String? {
-            if source == destination { return "Source and destination are the same folder." }
+            if relative(source, to: destination) == "" { return "Source and destination are the same folder." }
             if isInside(source, destination) { return "The source is inside the destination. Choose another destination." }
             return nil
         }
