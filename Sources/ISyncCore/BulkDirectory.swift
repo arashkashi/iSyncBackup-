@@ -32,7 +32,7 @@ enum BulkDirectory {
         attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_NAME) | attrgroup_t(ATTR_CMN_DEVID)
         | attrgroup_t(ATTR_CMN_OBJTYPE) | attrgroup_t(ATTR_CMN_MODTIME)
         | attrgroup_t(ATTR_CMN_ACCESSMASK) | attrgroup_t(ATTR_CMN_FLAGS) | attrgroup_t(ATTR_CMN_FILEID)
-    static let wantDir: attrgroup_t = attrgroup_t(ATTR_DIR_LINKCOUNT)
+    static let wantDir: attrgroup_t = attrgroup_t(ATTR_DIR_LINKCOUNT) | attrgroup_t(ATTR_DIR_MOUNTSTATUS)
     static let wantFile: attrgroup_t = attrgroup_t(ATTR_FILE_LINKCOUNT) | attrgroup_t(ATTR_FILE_DATALENGTH)
 
     /// Attributes every entry must carry for the fast path to be used.
@@ -99,6 +99,13 @@ enum BulkDirectory {
                     nlink = p.loadUnaligned(as: UInt32.self)
                     p = p.advanced(by: MemoryLayout<UInt32>.size)
                 }
+                var isMountPoint = false
+                if returned.dirattr & attrgroup_t(ATTR_DIR_MOUNTSTATUS) != 0 {
+                    isMountPoint = p.loadUnaligned(as: UInt32.self) & UInt32(DIR_MNTSTATUS_MNTPOINT) != 0
+                    p = p.advanced(by: MemoryLayout<UInt32>.size)
+                } else if objType == fsobj_type_t(VDIR.rawValue) {
+                    return nil
+                }
                 if returned.fileattr & attrgroup_t(ATTR_FILE_LINKCOUNT) != 0 {
                     nlink = p.loadUnaligned(as: UInt32.self)
                     p = p.advanced(by: MemoryLayout<UInt32>.size)
@@ -113,6 +120,17 @@ enum BulkDirectory {
                 case fsobj_type_t(VDIR.rawValue): kind = .directory
                 case fsobj_type_t(VLNK.rawValue): kind = .symlink
                 default: kind = .other
+                }
+
+                if isMountPoint {
+                    // Everything above describes the folder underneath the mounted volume. `-x` needs
+                    // the volume's own device number, and the copy its permissions and dates.
+                    var st = stat()
+                    guard fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+                    out.append(RawEntry(name: name, kind: .directory, size: 0, mtime: st.st_mtimespec, mode: st.st_mode & 0o7777,
+                                        flags: st.st_flags, dev: st.st_dev, ino: st.st_ino, nlink: st.st_nlink))
+                    cursor = start.advanced(by: length)
+                    continue
                 }
 
                 out.append(RawEntry(

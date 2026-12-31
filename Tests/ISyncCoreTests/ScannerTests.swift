@@ -73,6 +73,26 @@ final class ScannerTests: XCTestCase {
         XCTAssertTrue(fast.errors.isEmpty && slow.errors.isEmpty)
     }
 
+    /// Every Mac has other volumes mounted in these two folders. (Listed, not walked.)
+    func testMountPointsAreDescribedByTheMountedVolume() throws {
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: BulkDirectory.bufferSize, alignment: 8)
+        defer { buffer.deallocate() }
+        var mountPoints = 0
+        for folder in ["/", "/System/Volumes"] {
+            let fd = open(folder, O_RDONLY); defer { close(fd) }
+            var top = stat(); fstat(fd, &top)
+            for e in try XCTUnwrap(BulkDirectory.list(fd: fd, buffer: buffer)) {
+                var st = stat()
+                guard fstatat(fd, e.name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+                XCTAssertEqual(e.dev, st.st_dev, folder + " " + e.name)
+                guard st.st_dev != top.st_dev else { continue }
+                XCTAssertEqual(e.ino, st.st_ino, folder + " " + e.name)
+                mountPoints += 1
+            }
+        }
+        XCTAssertGreaterThan(mountPoints, 0)
+    }
+
     func testIdenticalWithExclusionsAndSkips() {
         var o = ScanOptions()
         var rules = IgnoreRules()

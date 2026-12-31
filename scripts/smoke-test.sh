@@ -265,6 +265,17 @@ for n in Strasse.txt:Straße.txt Gruss:Gruß; do mv "$WORK/ren/${n%%:*}" "$WORK/
 out="$(run --delete --yes "$WORK/ren" "$WORK/ren-bak")"; rc=$?
 check "ss renamed to ß: nothing is lost with --delete" '[ $rc -eq 0 ] && [ -f "$WORK/ren-bak/Straße.txt" ] && [ -f "$WORK/ren-bak/Gruß/a" ]'
 
+# Another drive mounted inside the source: -x must stop there, and a run without it must not.
+mkdir -p "$WORK/host/sub/mnt"; echo h > "$WORK/host/sub/f"
+if hdiutil create -size 20m -fs APFS -volname isyncIn "$WORK/in" -quiet && hdiutil attach "$WORK/in.dmg" -mountpoint "$WORK/host/sub/mnt" -nobrowse -quiet; then
+  mkdir "$WORK/host/sub/mnt/d"; echo i > "$WORK/host/sub/mnt/i"; echo z > "$WORK/host/sub/mnt/d/z"
+  out="$(run -x "$WORK/host" "$WORK/host-x")"; rc=$?
+  check "-x copies nothing from a drive mounted inside" '[ $rc -eq 0 ] && [ -f "$WORK/host-x/sub/f" ] && [ -d "$WORK/host-x/sub/mnt" ] && [ -z "$(ls "$WORK/host-x/sub/mnt")" ]'
+  out="$(run "$WORK/host" "$WORK/host-all")"; rc=$?
+  check "without -x the mounted drive is copied too" '[ $rc -eq 0 ] && [ -f "$WORK/host-all/sub/mnt/i" ] && [ -f "$WORK/host-all/sub/mnt/d/z" ]'
+  hdiutil detach "$WORK/host/sub/mnt" -quiet || hdiutil detach "$WORK/host/sub/mnt" -force -quiet
+fi
+
 # A link may point to bytes that are not valid text.
 mkdir "$WORK/lnk"
 python3 -c 'import os,sys; os.symlink(b"caf\xe9/x", os.fsencode(sys.argv[1]))' "$WORK/lnk/link"
