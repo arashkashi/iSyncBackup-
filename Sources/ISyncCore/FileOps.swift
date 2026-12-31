@@ -143,7 +143,7 @@ public enum FileOps {
     ///   2. read `dst` back bypassing the page cache and compare the SHA-256 (optional)
     ///   3. apply permissions/flags/ACLs/xattrs from the source, then stamp the mtime that was
     ///      *scanned*, not the source's current one — so if the source changed mid-run the
-    ///      backup never claims to be up to date with it
+    ///      backup never claims to be up to date with it (and a day older still when it did)
     /// On a digest mismatch `dst` is deleted so the next run cannot mistake it for a good copy.
     public static func finalizeCopy(src: String, dst: String, entry: Entry, expected: SHA256Digest, expectedBytes: Int64,
                                     verify: Bool, fsync doFsync: Bool, buffer: UnsafeMutableRawPointer,
@@ -182,6 +182,19 @@ public enum FileOps {
 
         var now = stat()
         let changed = lstat(src, &now) == 0 && (Int64(now.st_size) != entry.size || now.st_mtimespec != entry.mtime)
+        if changed {
+            // The next run must look at this file again. Where timestamps are compared with a
+            // tolerance (HFS+, FAT, network), a source saved again within a second or two of the scan
+            // would pass for unchanged. A date a day too old never does, and it also stays the
+            // older side for the direction check.
+            var times = [entry.mtime, entry.mtime]
+            times[0].tv_sec -= 86400; times[1].tv_sec -= 86400
+            let flags = unlock(dst)
+            let ok = utimensat(AT_FDCWD, dst, &times, AT_SYMLINK_NOFOLLOW) == 0
+            let failure = FileOpError("set mtime")
+            if let flags, lchflags(dst, flags) != 0 { throw FileOpError("lock again") }
+            if !ok { throw failure }
+        }
         return FinalizeResult(verified: verify, sourceChanged: changed)
     }
 

@@ -84,9 +84,21 @@ final class FileOpsTests: XCTestCase {
         let r = try FileOps.finalizeCopy(src: src, dst: dst, entry: entry, expected: digest, expectedBytes: bytes,
                                          verify: true, fsync: false, buffer: buffer, cancelled: { false }) { _ in }
         XCTAssertTrue(r.sourceChanged)
-        XCTAssertEqual(mtime(dst), entry.mtime, "destination carries the mtime of the content it actually holds")
-        XCTAssertNotEqual(mtime(dst), mtime(src), "so the next run sees a mismatch and re-checks it")
+        XCTAssertLessThan(mtime(dst).tv_sec, entry.mtime.tv_sec - 3600, "clearly older, so the next run re-checks it")
         XCTAssertEqual(try String(contentsOfFile: dst), "version one")
+    }
+
+    func testSourceSavedAgainWithinTheTimestampToleranceIsNotTakenForUnchanged() throws {
+        let src = write("s", Array("AAAA".utf8))
+        let entry = scanned(src)
+        let dst = dir + "/d"
+        let (digest, bytes) = try FileOps.copyData(from: src, to: dst, existing: nil, buffer: buffer, cancelled: { false }) { _, _ in }
+        try Data("BBBB".utf8).write(to: URL(fileURLWithPath: src))
+        var later = [timespec(tv_sec: entry.mtime.tv_sec + 1, tv_nsec: 0), timespec(tv_sec: entry.mtime.tv_sec + 1, tv_nsec: 0)]
+        utimensat(AT_FDCWD, src, &later, 0)
+        XCTAssertTrue(try FileOps.finalizeCopy(src: src, dst: dst, entry: entry, expected: digest, expectedBytes: bytes,
+                                               verify: true, fsync: false, buffer: buffer, cancelled: { false }) { _ in }.sourceChanged)
+        XCTAssertFalse(Planner.mtimeClose(mtime(src), mtime(dst), window: 2))
     }
 
     func testCopyDataReplacesExistingAtomicallyAndLeavesNoTemp() throws {
