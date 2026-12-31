@@ -93,6 +93,9 @@ public struct Plan {
     /// Source files and links that cannot be backed up: the destination has a folder with files in it
     /// under their name, and without `deleteExtraneous` it is not removed.
     public var blocked: [Entry] = []
+    /// Source folders that disappeared during the scan. Nothing is done for them, and what the
+    /// destination holds of them stays.
+    public var vanished: [Entry] = []
     /// Sockets, FIFOs, devices in the source — cannot be backed up as files.
     public var skippedSpecial: [Entry] = []
 
@@ -193,6 +196,7 @@ public enum Planner {
         for (key, s) in sourceEntries {
             let d = dst.entries[key]
             if d != nil { handled.insert(key) }
+            if source.vanished.contains(key) { plan.vanished.append(s); continue }
             if let d, d.kind == s.kind {
                 if s.kind != .other, s.relPath != d.relPath, s.name != d.name {
                     // (Swift's "==" takes composed and decomposed accents for equal: HFS+ stores its own form.)
@@ -295,8 +299,18 @@ public enum Planner {
             }
         }
 
+        func isInVanishedDir(_ key: String) -> Bool {
+            var rest = key[...]
+            while let slash = rest.utf8.lastIndex(of: UInt8(ascii: "/")) {
+                rest = rest[..<slash]
+                if source.vanished.contains(String(rest)) { return true }
+            }
+            return false
+        }
+
         // Extraneous destination items.
         for (key, d) in dst.entries where !handled.contains(key) {
+            if !source.vanished.isEmpty, isInVanishedDir(key) { continue }
             if !replacedDirs.isEmpty, isInReplacedDir(key) {
                 plan.preDeletes.append(Action(kind: .delete, relPath: currentPath(d), src: nil, dst: d,
                                               reason: "inside replaced directory"))
@@ -310,7 +324,7 @@ public enum Planner {
         }
 
         // Directory metadata: new dirs, dirs whose contents we touch, dirs whose own metadata differs.
-        for (key, s) in sourceEntries where s.kind == .directory {
+        for (key, s) in sourceEntries where s.kind == .directory && !source.vanished.contains(key) {
             let d = dst.entries[key]
             let isNew = d == nil || d!.kind != .directory
             let dirty = dirtyDirs.contains(key)

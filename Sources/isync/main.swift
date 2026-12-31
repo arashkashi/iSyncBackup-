@@ -424,6 +424,10 @@ private func perform(_ opts: Options, changes: ChangeList?, end: EarlyEnd) -> In
         }
     }
 
+    for e in plan.vanished {
+        stats.warning(SyncError(path: e.relPath, op: "scan", message: "this source folder disappeared during the scan (renamed, deleted or on an ejected drive?), so it was left out and nothing of it was deleted from the backup; run again"))
+    }
+
     // --- Execute ------------------------------------------------------------------------------
     var execOptions = ExecOptions()
     execOptions.dryRun = opts.dryRun

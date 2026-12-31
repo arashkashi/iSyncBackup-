@@ -110,6 +110,9 @@ public final class Tree {
     /// Keyed by `key(relPath)`. Written by Scanner under its merge lock.
     public internal(set) var entries: [String: Entry] = [:]
     public var errors: [SyncError] = []
+    /// Keys of folders that disappeared between being listed and being read: deleted, renamed, or on
+    /// a drive that was ejected. Their contents are unknown, which is not the same as empty.
+    public internal(set) var vanished = Set<String>()
     /// Entries skipped because of `--one-file-system` or exclude rules (count only).
     public var excludedCount = 0
     /// Temp files of runs that were killed or lost their drive. Never listed or copied; a real run

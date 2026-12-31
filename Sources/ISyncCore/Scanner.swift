@@ -76,10 +76,10 @@ public final class Scanner {
     /// they cannot drift apart.
     private func add(name: String, kind: EntryKind, size: Int64, mtime: timespec, mode: mode_t,
                      flags: UInt32, dev: dev_t, ino: ino_t, nlink: UInt16,
-                     absPath: String, parentRel: String, dfd: Int32, tree: Tree,
-                     batch: inout ScanBatch, subdirs: inout [(abs: String, rel: String)]) {
-        let rel = parentRel.isEmpty ? name : parentRel + "/" + name
-        let abs = absPath == "/" ? "/" + name : absPath + "/" + name
+                     in parent: PendingDirectory, dfd: Int32, tree: Tree,
+                     batch: inout ScanBatch, subdirs: inout [PendingDirectory]) {
+        let rel = parent.rel.isEmpty ? name : parent.rel + "/" + name
+        let abs = parent.abs == "/" ? "/" + name : parent.abs + "/" + name
 
         let key = tree.key(rel)
         if !options.skipRelPaths.isEmpty, options.skipRelPaths.contains(key) { batch.excluded += 1; return }
@@ -111,7 +111,7 @@ public final class Scanner {
             if options.oneFileSystem && dev != tree.rootDev {
                 return // record the mount point, don't cross into it
             }
-            subdirs.append((abs, rel))
+            subdirs.append(PendingDirectory(abs: abs, rel: rel, dev: dev, mountedOn: dev == parent.dev ? nil : parent.dev))
         }
     }
 
@@ -122,7 +122,7 @@ public final class Scanner {
         let tree = Tree(root: root, foldKeys: foldKeys, fullFold: fullFold, fsType: Scanner.fsTypeName(root), rootDev: rootDev)
         tree.rootSeen = rootSeen
 
-        let queue = DirectoryQueue(root: (root, ""))
+        let queue = DirectoryQueue(root: PendingDirectory(abs: root, rel: "", dev: rootDev))
         let workers = max(1, options.jobs)
         let merge = NSLock()
 
@@ -139,6 +139,7 @@ public final class Scanner {
                 merge.lock()
                 for (key, entry) in batch.entries { tree.merge(entry, key: key) }
                 tree.errors.append(contentsOf: batch.errors)
+                tree.vanished.formUnion(batch.vanished)
                 tree.excludedCount += batch.excluded
                 tree.leftovers.append(contentsOf: batch.leftovers)
                 self.bulkFailures += batch.bulkFailures
@@ -147,11 +148,10 @@ public final class Scanner {
             }
 
             while let dir = queue.next() {
-                var subdirs: [(abs: String, rel: String)] = []
+                var subdirs: [PendingDirectory] = []
                 if !self.cancelled() {
                     let before = batch.scanned
-                    self.read(directory: dir.abs, relPath: dir.rel, tree: tree,
-                              batch: &batch, subdirs: &subdirs, buffer: buffer)
+                    self.read(dir, tree: tree, batch: &batch, subdirs: &subdirs, buffer: buffer)
                     let total = self.counter.add(batch.scanned - before)
                     self.progress?(total, dir.rel)
                 }
@@ -179,18 +179,25 @@ public final class Scanner {
     }
 
     /// Reads one directory: records its entries into `batch` and returns its subdirectories.
-    private func read(directory absPath: String, relPath parentRel: String, tree: Tree,
-                      batch: inout ScanBatch, subdirs: inout [(abs: String, rel: String)],
-                      buffer: UnsafeMutableRawPointer) {
+    private func read(_ directory: PendingDirectory, tree: Tree, batch: inout ScanBatch,
+                      subdirs: inout [PendingDirectory], buffer: UnsafeMutableRawPointer) {
+        let absPath = directory.abs
         guard let dir = opendir(absPath) else {
-            // A directory that disappeared mid-scan is not an error worth reporting.
-            if errno != ENOENT {
+            // Normal on a live source, so not an error; but what was in it is unknown, not deleted.
+            if errno == ENOENT {
+                if !directory.rel.isEmpty { batch.vanished.append(tree.key(directory.rel)) }
+            } else {
                 batch.errors.append(SyncError(path: absPath, op: "opendir", message: errnoMessage()))
             }
             return
         }
         defer { closedir(dir) }
         let dfd = dirfd(dir)
+        // A volume ejected since it was listed leaves its mount point behind, which reads as empty.
+        if let below = directory.mountedOn {
+            var st = stat()
+            if fstat(dfd, &st) == 0, st.st_dev == below { batch.vanished.append(tree.key(directory.rel)); return }
+        }
 
         // Fast path: one syscall returns names and metadata for many entries at once, instead of
         // a stat per entry. It yields exactly the same fields, and falls back to readdir +
@@ -200,8 +207,7 @@ public final class Scanner {
                 if cancelled() { return }
                 add(name: r.name, kind: r.kind, size: r.size, mtime: r.mtime, mode: r.mode,
                     flags: r.flags, dev: r.dev, ino: r.ino, nlink: r.nlink,
-                    absPath: absPath, parentRel: parentRel, dfd: dfd, tree: tree,
-                    batch: &batch, subdirs: &subdirs)
+                    in: directory, dfd: dfd, tree: tree, batch: &batch, subdirs: &subdirs)
             }
             return
         }
@@ -244,8 +250,7 @@ public final class Scanner {
             add(name: name, kind: kind, size: kind == .file ? Int64(st.st_size) : 0,
                 mtime: st.st_mtimespec, mode: st.st_mode & 0o7777, flags: st.st_flags,
                 dev: st.st_dev, ino: st.st_ino, nlink: st.st_nlink,
-                absPath: absPath, parentRel: parentRel, dfd: dfd, tree: tree,
-                batch: &batch, subdirs: &subdirs)
+                in: directory, dfd: dfd, tree: tree, batch: &batch, subdirs: &subdirs)
         }
     }
 }

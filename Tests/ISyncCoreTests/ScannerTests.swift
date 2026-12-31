@@ -244,6 +244,63 @@ final class ScannerTests: XCTestCase {
         XCTAssertTrue(tree.errors.contains { $0.message.contains("disappeared") })
     }
 
+    /// A drive mounted inside the source and ejected mid-scan, or a folder renamed just then, reads
+    /// as gone. Its backup must not be deleted because of that.
+    func testFolderThatDisappearsDuringTheScanKeepsItsBackup() throws {
+        let fm = FileManager.default
+        let src = root + "/v-src", dst = root + "/v-dst"
+        for r in [src, dst] {
+            try fm.createDirectory(atPath: r + "/drive/inner", withIntermediateDirectories: true)
+            try Data("photo".utf8).write(to: URL(fileURLWithPath: r + "/drive/inner/photo"))
+        }
+        try Data("old".utf8).write(to: URL(fileURLWithPath: dst + "/really-gone"))
+        let scanner = Scanner(options: ScanOptions(), progress: { _, dir in if dir == "drive" { rename(src + "/drive/inner", self.root + "/away") } })
+        let s = scanner.scan(root: src, foldKeys: true)
+        let d = Scanner(options: ScanOptions()).scan(root: dst, foldKeys: true)
+        var o = PlanOptions()
+        o.deleteExtraneous = true
+        let plan = Planner.plan(source: s, destination: d, options: o)
+        XCTAssertEqual(plan.postDeletes.map { $0.relPath }, ["really-gone"])
+        XCTAssertEqual(s.vanished, ["drive/inner"], "and it is reported, never passed over in silence")
+    }
+
+    /// Ejected after its folder was listed: the mount point is still there and simply reads as empty.
+    func testDriveEjectedDuringTheScanIsNotAnEmptyFolder() throws {
+        func hdiutil(_ args: String...) throws -> Bool {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+            p.arguments = args
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            try p.run(); p.waitUntilExit()
+            return p.terminationStatus == 0
+        }
+        let src = root + "/m-src", mount = src + "/drive", image = root + "/m.dmg"
+        try FileManager.default.createDirectory(atPath: mount, withIntermediateDirectories: true)
+        guard try hdiutil("create", "-size", "5m", "-fs", "HFS+", "-volname", "isync-eject", image),
+              try hdiutil("attach", image, "-mountpoint", mount, "-nobrowse") else { throw XCTSkip("no disk image") }
+        var ejected = false
+        defer { if !ejected { _ = try? hdiutil("detach", mount, "-force") } }
+        try Data("photo".utf8).write(to: URL(fileURLWithPath: mount + "/photo"))
+        let scanner = Scanner(options: ScanOptions(), progress: { _, dir in
+            if dir.isEmpty && !ejected { ejected = (try? hdiutil("detach", mount, "-force")) ?? false }
+        })
+        let tree = scanner.scan(root: src, foldKeys: true)
+        XCTAssertTrue(ejected)
+        XCTAssertEqual(tree.vanished, ["drive"])
+    }
+
+    func testFoldersThatVanishAreAllReportedByParallelWorkers() throws {
+        let src = root + "/p-src"
+        for i in 0..<20 { try FileManager.default.createDirectory(atPath: "\(src)/Dir\(i)", withIntermediateDirectories: true) }
+        let once = NSLock()
+        var gone = false
+        let scanner = Scanner(options: ScanOptions(jobs: 4), progress: { _, dir in
+            once.lock(); defer { once.unlock() }
+            if dir.isEmpty && !gone { gone = true; for i in 0..<20 { rmdir("\(src)/Dir\(i)") } }
+        })
+        XCTAssertEqual(scanner.scan(root: src, foldKeys: true).vanished.count, 20)
+    }
+
     func testPlainPatternsMatchLikeGlobs() {
         for (p, name, hit) in [(".DS_Store", ".DS_Store", true), (".DS_Store", "x.DS_Store", false), ("a", "A", false),
                                ("a?c", "abc", true), ("[ab]", "b", true), ("a\\*", "a*", true), ("a\\*", "ab", false)] {

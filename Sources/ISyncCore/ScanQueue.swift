@@ -1,21 +1,33 @@
 import Foundation
 
+/// A folder still to be read.
+struct PendingDirectory {
+    var abs: String
+    var rel: String
+    var dev: dev_t
+    /// For a mounted volume: the device of the folder it is mounted in.
+    var mountedOn: dev_t? = nil
+}
+
 /// What one worker accumulated while reading directories. Workers fill their own batch with no
 /// locking and merge it into the shared `Tree` occasionally, so the hot path stays contention-free.
 struct ScanBatch {
     var entries: [(key: String, entry: Entry)] = []
     var errors: [SyncError] = []
+    /// Folders that were listed but gone when it was their turn to be read (keys).
+    var vanished: [String] = []
     var excluded = 0
     /// Our own unfinished temp files, by absolute path. Always also counted in `excluded`.
     var leftovers: [(path: String, size: Int64)] = []
     var scanned = 0
     var bulkFailures = 0
 
-    var isEmpty: Bool { entries.isEmpty && errors.isEmpty && excluded == 0 && bulkFailures == 0 }
+    var isEmpty: Bool { entries.isEmpty && errors.isEmpty && vanished.isEmpty && excluded == 0 && bulkFailures == 0 }
 
     mutating func reset() {
         entries.removeAll(keepingCapacity: true)
         errors.removeAll(keepingCapacity: true)
+        vanished.removeAll(keepingCapacity: true)
         excluded = 0
         leftovers.removeAll(keepingCapacity: true)
         bulkFailures = 0
@@ -29,19 +41,19 @@ struct ScanBatch {
 /// while a directory that is about to produce more work is still being read.
 final class DirectoryQueue {
     private let cond = NSCondition()
-    private var pending: [(abs: String, rel: String)]
+    private var pending: [PendingDirectory]
     /// Directories claimed by a worker but not yet finished.
     private var active = 0
     private var aborted = false
     private var waiting = 0
 
-    init(root: (abs: String, rel: String)) {
+    init(root: PendingDirectory) {
         pending = [root]
     }
 
     /// Claims the next directory, blocking while others may still produce work.
     /// Returns nil when the whole tree has been read (or the scan was aborted).
-    func next() -> (abs: String, rel: String)? {
+    func next() -> PendingDirectory? {
         cond.lock()
         defer { cond.unlock() }
         while true {
@@ -63,7 +75,7 @@ final class DirectoryQueue {
 
     /// Returns the subdirectories found in the directory just read. Must be called exactly once
     /// for every directory `next()` handed out, or the scan will not terminate.
-    func finish(pushing subdirs: [(abs: String, rel: String)]) {
+    func finish(pushing subdirs: [PendingDirectory]) {
         cond.lock()
         pending.append(contentsOf: subdirs)
         active -= 1
