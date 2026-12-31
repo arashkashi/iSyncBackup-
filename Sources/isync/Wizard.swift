@@ -627,6 +627,22 @@ final class Wizard {
         return out
     }
 
+    /// Exclude patterns as one line to edit. A comma inside a pattern is written `\,`; every other
+    /// backslash belongs to the pattern.
+    static func patternList(_ patterns: [String]) -> String {
+        patterns.map { $0.replacingOccurrences(of: ",", with: "\\,") }.joined(separator: ", ")
+    }
+
+    static func patterns(in line: String) -> [String] {
+        var out = [""]
+        for c in line {
+            if c != "," { out[out.count - 1].append(c) }
+            else if out[out.count - 1].hasSuffix("\\") { out[out.count - 1].removeLast(); out[out.count - 1].append(c) }
+            else { out.append("") }
+        }
+        return out.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
     /// A real name as it has to stand in the typed text, so that reading it back gives the same name.
     private static func backslashed(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\") }
 
@@ -789,7 +805,7 @@ final class Wizard {
             setting(3, "Flush each file", two ? "off in pass 1" : yesNo(o.fsync), suggested: o.fsync == suggestion.fsync, locked: two)
             setting(4, "Stay on this volume", yesNo(o.oneFileSystem), suggested: o.oneFileSystem == suggestion.oneFileSystem)
             setting(5, "Skip macOS clutter", yesNo(o.useDefaultExcludes), suggested: o.useDefaultExcludes == suggestion.useDefaultExcludes)
-            setting(6, "Exclude", o.excludes.isEmpty ? "nothing else" : o.excludes.joined(separator: ", "), suggested: o.excludes == suggestion.excludes)
+            setting(6, "Exclude", o.excludes.isEmpty ? "nothing else" : Wizard.patternList(o.excludes), suggested: o.excludes == suggestion.excludes)
             setting(7, "Start with", start == .dryRunFirst ? "a dry run, then ask before changing anything" : "the real run",
                     suggested: start == suggestedStart || two)
             rows.append(.blank())
@@ -815,7 +831,7 @@ final class Wizard {
             case 3: return "Force each file to disk before it counts as done. Safer if the drive is unplugged or power fails mid-run."
             case 4: return "Do not descend into other drives mounted inside the source (-x)."
             case 5: return "Skip .DS_Store, .Spotlight-V100, .fseventsd, .Trashes and similar volume housekeeping."
-            case 6: return "Names or paths to skip, comma separated: node_modules, *.tmp, Library/Caches. Enter to edit."
+            case 6: return "Names or paths to skip, comma separated: node_modules, *.tmp, Library/Caches. Write a comma inside a name as “\\,”. Enter to edit."
             case 7: return start == .dryRunFirst
                 ? "First prints everything that would change, without changing anything. Then asks whether to run for real."
                 : "Starts copying right away."
@@ -900,10 +916,9 @@ final class Wizard {
                     return WizardChoice(options: o, start: check == .twoPass ? .twoPass : start)
                 case .back?: return nil
                 case .setting(6)?:
-                    // Unchanged text keeps the list as it is: a pattern may itself contain a comma.
-                    let before = o.excludes.joined(separator: ", ")
+                    let before = Wizard.patternList(o.excludes)
                     if let edited = try editLine(prompt: "Exclude (comma separated)", initial: before), edited != before {
-                        o.excludes = edited.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                        o.excludes = Wizard.patterns(in: edited)
                     }
                     build()
                 case .setting(100)?:

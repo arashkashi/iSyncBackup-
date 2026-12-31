@@ -207,4 +207,13 @@ final class WizardFlowTests: XCTestCase {
         XCTAssertTrue(screen.frames.contains { $0.joined().contains("Exclude (comma separated)") })
         XCTAssertEqual(choice.options.excludes, ["Smith, John", "*.tmp"])
     }
+
+    func testAddingAPatternDoesNotSplitTheOneWithAComma() {
+        let last = RunRecord(date: Date(), source: docs, destination: backup, excludes: ["Smith, John", "a\\*b"])
+        let screen = ScriptedScreen([.enter, .up, .up, .enter] + typed(", foo,x\\,y") + [.enter, .char("s")])
+        guard case .run(let choice) = Wizard(screen: screen, history: [last], home: home, cwd: docs).run() else {
+            return XCTFail("expected a run:\n" + screen.lastFrame)
+        }
+        XCTAssertEqual(choice.options.excludes, ["Smith, John", "a\\*b", "foo", "x,y"])
+    }
 }
