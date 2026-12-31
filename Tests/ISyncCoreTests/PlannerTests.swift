@@ -16,7 +16,7 @@ final class PlannerTests: XCTestCase {
     }
     func link(_ path: String, to target: String) -> Entry {
         Entry(relPath: path, kind: .symlink, size: 0, mtime: ts(1_000_000), mode: 0o755, flags: 0,
-              dev: 1, ino: 1, nlink: 1, linkTarget: target)
+              dev: 1, ino: 1, nlink: 1, linkTarget: LinkTarget(stringLiteral: target))
     }
     func tree(_ entries: [Entry], fold: Bool = false) -> Tree {
         let t = Tree(root: "/x", foldKeys: fold, fsType: "apfs", rootDev: 1)

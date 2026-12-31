@@ -347,12 +347,13 @@ public enum FileOps {
         }
     }
 
-    public static func makeSymlink(target: String, at dst: String, existing: Entry?, mtime: timespec) throws {
+    public static func makeSymlink(target: LinkTarget, at dst: String, existing: Entry?, mtime: timespec) throws {
         if let e = existing {
             clearImmutable(dst, flags: e.flags)
             if unlink(dst) != 0 && errno != ENOENT { throw FileOpError("remove old symlink") }
         }
-        guard symlink(target, dst) == 0 else { throw FileOpError("symlink") }
+        let made = (target.bytes + [0]).withUnsafeBytes { symlink($0.baseAddress!.assumingMemoryBound(to: CChar.self), dst) }
+        guard made == 0 else { throw FileOpError("symlink") }
         var times = [mtime, mtime]
         _ = utimensat(AT_FDCWD, dst, &times, AT_SYMLINK_NOFOLLOW) // best effort
     }

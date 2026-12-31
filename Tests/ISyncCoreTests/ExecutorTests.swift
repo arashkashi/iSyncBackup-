@@ -307,4 +307,12 @@ final class ExecutorTests: XCTestCase {
         let again = sync(.hash)
         XCTAssertEqual(again.metaUpdated, 0); XCTAssertEqual(again.dirMetaSet, 0)
     }
+
+    func testLinkTargetsThatAreNotValidTextAreCopiedExactly() {
+        let raw: [UInt8] = Array("caf".utf8) + [0xe9]
+        _ = (raw + [0]).withUnsafeBytes { symlink($0.baseAddress!.assumingMemoryBound(to: CChar.self), src + "/l") }
+        let (p, s, d) = makePlan(); run(p, s, d)
+        XCTAssertEqual(Scanner(options: ScanOptions()).scan(root: dst, foldKeys: true)["l"]?.linkTarget?.bytes, raw)
+        XCTAssertTrue({ makePlan().0.isEmpty }())
+    }
 }

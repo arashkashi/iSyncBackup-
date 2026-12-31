@@ -256,6 +256,12 @@ if hdiutil create -size 20m -fs "Case-sensitive APFS" -volname isyncCS -type SPA
   hdiutil detach "$WORK/cs-mnt" -quiet || hdiutil detach "$WORK/cs-mnt" -force -quiet
 fi
 
+# A link may point to bytes that are not valid text.
+mkdir "$WORK/lnk"
+python3 -c 'import os,sys; os.symlink(b"caf\xe9/x", os.fsencode(sys.argv[1]))' "$WORK/lnk/link"
+run "$WORK/lnk" "$WORK/lnk-bak" >/dev/null
+check "a link target that is not valid text is kept" 'python3 -c "import os,sys; sys.exit(os.readlink(os.fsencode(sys.argv[1])) != b\"caf\\xe9/x\")" "$WORK/lnk-bak/link"'
+
 # exFAT keeps attributes in "._name" files: they belong to "name" and are not items of their own.
 if hdiutil create -size 20m -fs ExFAT -volname isyncEX "$WORK/ex" -quiet && mkdir "$WORK/ex-mnt" \
    && hdiutil attach "$WORK/ex.dmg" -mountpoint "$WORK/ex-mnt" -nobrowse -quiet; then

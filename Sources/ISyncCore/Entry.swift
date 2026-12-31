@@ -18,6 +18,14 @@ extension timespec {
     var seconds: Double { Double(tv_sec) + Double(tv_nsec) / 1e9 }
 }
 
+/// Where a symlink points: any bytes, not necessarily valid text. As a String, invalid ones would be
+/// replaced, and the copy would point elsewhere while looking the same.
+public struct LinkTarget: Equatable, ExpressibleByStringLiteral {
+    public let bytes: [UInt8]
+    public init(bytes: [UInt8]) { self.bytes = bytes }
+    public init(stringLiteral text: String) { bytes = Array(text.utf8) }
+}
+
 /// One scanned filesystem object, relative to a tree root.
 public struct Entry: Equatable {
     /// Path relative to the tree root, "/"-separated, original case, no leading slash.
@@ -35,10 +43,10 @@ public struct Entry: Equatable {
     public let ino: ino_t
     public let nlink: UInt16
     /// Target of a symlink, verbatim. Nil for everything else.
-    public let linkTarget: String?
+    public let linkTarget: LinkTarget?
 
     public init(relPath: String, kind: EntryKind, size: Int64, mtime: timespec, mode: mode_t,
-                flags: UInt32, dev: dev_t, ino: ino_t, nlink: UInt16, linkTarget: String?) {
+                flags: UInt32, dev: dev_t, ino: ino_t, nlink: UInt16, linkTarget: LinkTarget?) {
         self.relPath = relPath
         self.kind = kind
         self.size = size

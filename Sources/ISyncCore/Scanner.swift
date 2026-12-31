@@ -89,18 +89,17 @@ public final class Scanner {
             return
         }
 
-        var linkTarget: String? = nil
+        var linkTarget: LinkTarget? = nil
         if kind == .symlink {
-            var buf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
-            let n = readlinkat(dfd, name, &buf, buf.count - 1)
+            var buf = [UInt8](repeating: 0, count: Int(PATH_MAX) + 1)
+            let n = buf.withUnsafeMutableBytes { readlinkat(dfd, name, $0.baseAddress!.assumingMemoryBound(to: CChar.self), $0.count - 1) }
             if n < 0 {
                 if errno != ENOENT {
                     batch.errors.append(SyncError(path: abs, op: "readlink", message: errnoMessage()))
                 }
                 return
             }
-            buf[Int(n)] = 0
-            linkTarget = String(cString: buf)
+            linkTarget = LinkTarget(bytes: Array(buf[..<Int(n)]))
         }
 
         batch.entries.append((key,

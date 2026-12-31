@@ -37,7 +37,7 @@ final class ScannerTests: XCTestCase {
     /// Canonical form of a whole tree, for comparison.
     func describe(_ tree: Tree) -> [String] {
         tree.entries.values.map { e in
-            "\(e.relPath)|\(e.kind.rawValue)|\(e.size)|\(e.mtime.tv_sec).\(e.mtime.tv_nsec)|\(String(e.mode, radix: 8))|\(e.flags)|\(e.ino)|\(e.linkTarget ?? "")"
+            "\(e.relPath)|\(e.kind.rawValue)|\(e.size)|\(e.mtime.tv_sec).\(e.mtime.tv_nsec)|\(String(e.mode, radix: 8))|\(e.flags)|\(e.ino)|\(e.linkTarget?.bytes ?? [])"
         }.sorted()
     }
 
